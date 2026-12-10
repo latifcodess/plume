@@ -96,7 +96,7 @@
   };
 
   // Mode saisie : champ pleine largeur, pré-rempli et sélectionné.
-  const edit = (value = full) => {
+  const edit = window.edit = (value = full) => { // appelé aussi par Rust (⌘T, ⌘L)
     root.classList.add('edit');
     url.value = value;
     url.focus();
@@ -131,13 +131,7 @@
     send(e.detail === 2 ? 'zoom' : 'drag');
   });
 
-  document.addEventListener('keydown', e => {
-    if (!(e.metaKey || e.ctrlKey)) return;
-    if (e.key === 't') { e.preventDefault(); newTab(); }
-    if (e.key === 'w') { e.preventDefault(); send('close'); }
-    if (e.key === 'l') { e.preventDefault(); edit(); }
-    if (e.key >= '1' && e.key <= '9') { e.preventDefault(); send('tab:' + (e.key - 1)); }
-  });
+  // Raccourcis (⌘T, ⌘W, ⌘L, ⌘1-9) : gérés par le menu natif côté Rust.
 
   // render(urls, actif[, titres][, chargement]) : les deux derniers sont optionnels.
   window.render = (list, active, titles = [], loading = []) => {

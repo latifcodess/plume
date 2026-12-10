@@ -1,9 +1,10 @@
 use std::fmt::Write as _;
 
+use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::{
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     window::{Theme, Window, WindowBuilder},
 };
@@ -26,6 +27,8 @@ enum Msg {
     Title(u32, String),
     Drag,
     Zoom,
+    /// Passe la barre en mode saisie avec le focus clavier ; `true` = champ vide.
+    Edit(bool),
 }
 
 struct Tab {
@@ -98,6 +101,81 @@ fn js_str(s: &str) -> String {
     out
 }
 
+/// Messages de la barre (IPC) ; réutilisé par le menu pour les mêmes actions.
+fn parse_ipc(body: &str) -> Option<Msg> {
+    Some(match body.split_once(':') {
+        Some(("go", url)) => Msg::Navigate(url.into()),
+        Some(("tab", i)) => Msg::Switch(i.parse().ok()?),
+        Some(("close", i)) => Msg::CloseAt(i.parse().ok()?),
+        _ if body == "new" => Msg::NewTab,
+        _ if body == "close" => Msg::CloseTab,
+        _ if body == "drag" => Msg::Drag,
+        _ if body == "zoom" => Msg::Zoom,
+        _ => return None,
+    })
+}
+
+/// Menu natif : ses raccourcis marchent quel que soit le webview qui a le focus,
+/// et les items Édition prédéfinis font marcher copier/coller dans les pages.
+fn build_menu() -> Menu {
+    let item = |id: &str, text: &str, accel: &str| MenuItem::with_id(id, text, true, accel.parse().ok());
+    let file = Submenu::with_items(
+        "Fichier",
+        true,
+        &[
+            &item("new", "Nouvel onglet", "CmdOrCtrl+T"),
+            &item("close", "Fermer l'onglet", "CmdOrCtrl+W"),
+            &PredefinedMenuItem::separator(),
+            &item("url", "Ouvrir la barre d'adresse", "CmdOrCtrl+L"),
+        ],
+    )
+    .expect("menu Fichier");
+    #[cfg(not(target_os = "macos"))]
+    file.append_items(&[&PredefinedMenuItem::separator(), &PredefinedMenuItem::quit(Some("Quitter"))])
+        .expect("menu Fichier");
+    let edit = Submenu::with_items(
+        "Édition",
+        true,
+        &[
+            &PredefinedMenuItem::undo(Some("Annuler")),
+            &PredefinedMenuItem::redo(Some("Rétablir")),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(Some("Couper")),
+            &PredefinedMenuItem::copy(Some("Copier")),
+            &PredefinedMenuItem::paste(Some("Coller")),
+            &PredefinedMenuItem::select_all(Some("Tout sélectionner")),
+        ],
+    )
+    .expect("menu Édition");
+    let tabs = Submenu::new("Onglets", true);
+    for n in 1..=9 {
+        let _ = tabs.append(&item(&format!("tab:{}", n - 1), &format!("Onglet {n}"), &format!("CmdOrCtrl+{n}")));
+    }
+
+    let menu = Menu::new();
+    #[cfg(target_os = "macos")]
+    {
+        let about = muda::AboutMetadata {
+            name: Some("Plume".into()),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+            ..Default::default()
+        };
+        let app = Submenu::with_items(
+            "Plume",
+            true,
+            &[
+                &PredefinedMenuItem::about(Some("À propos de Plume"), Some(about)),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::quit(Some("Quitter Plume")),
+            ],
+        )
+        .expect("menu Plume");
+        let _ = menu.append(&app);
+    }
+    let _ = menu.append_items(&[&file, &edit, &tabs]);
+    menu
+}
+
 fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) -> wry::Result<WebView> {
     let (w, h) = logical_size(window);
     let (p, pt) = (proxy.clone(), proxy.clone());
@@ -150,26 +228,34 @@ fn main() -> wry::Result<()> {
         .with_transparent(true) // laisse voir le fond de fenêtre avant le premier rendu
         .with_accept_first_mouse(true) // déplacer/cliquer même quand la fenêtre est inactive
         .with_ipc_handler(move |req| {
-            let body = req.body();
-            let msg = match body.split_once(':') {
-                Some(("go", url)) => Msg::Navigate(url.into()),
-                Some(("tab", i)) => match i.parse() {
-                    Ok(i) => Msg::Switch(i),
-                    Err(_) => return,
-                },
-                Some(("close", i)) => match i.parse() {
-                    Ok(i) => Msg::CloseAt(i),
-                    Err(_) => return,
-                },
-                _ if body == "new" => Msg::NewTab,
-                _ if body == "close" => Msg::CloseTab,
-                _ if body == "drag" => Msg::Drag,
-                _ if body == "zoom" => Msg::Zoom,
-                _ => return,
-            };
-            let _ = p.send_event(msg);
+            if let Some(msg) = parse_ipc(req.body()) {
+                let _ = p.send_event(msg);
+            }
         })
         .build_as_child(&window)?;
+
+    let menu = build_menu();
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let _ = unsafe { menu.init_for_hwnd(window.hwnd() as _) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        let _ = menu.init_for_gtk_window(window.gtk_window(), window.default_vbox());
+    }
+    let p = proxy.clone();
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+        let msgs = match e.id.as_ref() {
+            "new" => vec![Msg::NewTab, Msg::Edit(true)],
+            "url" => vec![Msg::Edit(false)],
+            id => parse_ipc(id).into_iter().collect(),
+        };
+        for m in msgs {
+            let _ = p.send_event(m);
+        }
+    })));
 
     let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, HOME)?, HOME)];
     let mut active = 0;
@@ -180,6 +266,11 @@ fn main() -> wry::Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
+            Event::NewEvents(StartCause::Init) => {
+                #[cfg(target_os = "macos")]
+                menu.init_for_nsapp();
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 *control_flow = ControlFlow::Exit
             }
@@ -207,6 +298,11 @@ fn main() -> wry::Result<()> {
                     }
                     Msg::Zoom => {
                         window.set_maximized(!window.is_maximized());
+                        return;
+                    }
+                    Msg::Edit(clear) => {
+                        let _ = bar.focus();
+                        let _ = bar.evaluate_script(if clear { "edit('')" } else { "edit()" });
                         return;
                     }
                     Msg::Navigate(input) => {
