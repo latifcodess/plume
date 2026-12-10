@@ -1,4 +1,5 @@
 mod adblock;
+mod history;
 
 use std::{
     borrow::Cow,
@@ -9,6 +10,7 @@ use std::{
 };
 
 use adblock::Blocker;
+use history::History;
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
@@ -32,6 +34,11 @@ const NEWTAB: &str = "plume://newtab";
 const UNLOAD_AFTER_MIN: u64 = 5;
 /// Intervalle de vérification des onglets à décharger.
 const UNLOAD_CHECK: Duration = Duration::from_secs(30);
+/// Délai d'écriture groupée de l'historique après une visite.
+const HISTORY_FLUSH: Duration = Duration::from_secs(30);
+/// Suggestions sous la barre, dont au plus MAX_TAB_SUGGESTIONS onglets ouverts.
+const MAX_SUGGESTIONS: usize = 8;
+const MAX_TAB_SUGGESTIONS: usize = 3;
 
 enum Msg {
     Navigate(String),
@@ -50,6 +57,10 @@ enum Msg {
     ToggleAdblock,
     /// La liste de blocage est prête (chargée du cache ou compilée).
     AdblockReady,
+    /// Texte tapé dans le champ : la barre attend des suggestions.
+    Query(String),
+    /// Liste de suggestions affichée (`true`) ou fermée : la barre s'agrandit par-dessus la page.
+    Overlay(bool),
 }
 
 struct Tab {
@@ -58,6 +69,8 @@ struct Tab {
     view: Option<WebView>,
     url: String,
     title: String,
+    /// Le titre a changé depuis le début du chargement (sinon c'est celui de la page précédente).
+    fresh_title: bool,
     loading: bool,
     /// Dernier instant où l'onglet était l'onglet actif.
     last_active: Instant,
@@ -70,6 +83,7 @@ impl Tab {
             view: Some(view),
             url: url.into(),
             title: String::new(),
+            fresh_title: false,
             loading: true,
             last_active: Instant::now(),
         }
@@ -103,13 +117,24 @@ fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
 
 /// Moteurs de recherche : nom dans le fichier de config → préfixe de requête.
 /// Le premier est celui par défaut.
-const ENGINES: &[(&str, &str)] = &[
-    ("google", "https://www.google.com/search?q="),
-    ("duckduckgo", "https://duckduckgo.com/?q="),
-    ("brave", "https://search.brave.com/search?q="),
-    ("startpage", "https://www.startpage.com/sp/search?query="),
-    ("ecosia", "https://www.ecosia.org/search?q="),
+/// (nom dans config.txt, nom affiché, préfixe de requête).
+const ENGINES: &[(&str, &str, &str)] = &[
+    ("google", "Google", "https://www.google.com/search?q="),
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("brave", "Brave", "https://search.brave.com/search?q="),
+    ("startpage", "Startpage", "https://www.startpage.com/sp/search?query="),
+    ("ecosia", "Ecosia", "https://www.ecosia.org/search?q="),
 ];
+
+/// Nom affiché du moteur dont `search` est le préfixe de requête.
+fn engine_label(search: &str) -> &'static str {
+    ENGINES.iter().find(|e| e.2 == search).map_or("le moteur de recherche", |e| e.1)
+}
+
+/// Page de résultats d'un des moteurs connus : jamais enregistrée dans l'historique.
+fn is_search_url(url: &str) -> bool {
+    ENGINES.iter().any(|e| url.starts_with(e.2))
+}
 
 /// Dossier Plume dans `base` : « Plume », ou « plume » sous Linux.
 fn plume_dir(base: Option<PathBuf>) -> Option<PathBuf> {
@@ -121,8 +146,8 @@ fn config_dir() -> Option<PathBuf> {
     plume_dir(dirs::config_dir())
 }
 
-/// Données de Plume (cache du bloqueur) : ~/Library/Application Support/Plume sur macOS.
-#[cfg(target_os = "macos")]
+/// Données de Plume (historique, cache du bloqueur) : ~/Library/Application Support/Plume,
+/// %APPDATA%\Plume ou ~/.local/share/plume.
 fn data_dir() -> Option<PathBuf> {
     plume_dir(dirs::data_dir())
 }
@@ -139,13 +164,13 @@ fn config_values<'a>(config: &'a str, key: &'a str) -> impl Iterator<Item = &'a 
 /// Lit une ligne `search = <moteur>` (la dernière valide l'emporte) ;
 /// Google si la ligne manque. Un moteur inconnu est signalé puis ignoré.
 fn search_engine(config: &str) -> &'static str {
-    let mut engine = ENGINES[0].1;
+    let mut engine = ENGINES[0].2;
     for value in config_values(config, "search") {
         let value = value.to_ascii_lowercase();
-        match ENGINES.iter().find(|(name, _)| *name == value) {
-            Some((_, url)) => engine = url,
+        match ENGINES.iter().find(|e| e.0 == value) {
+            Some(e) => engine = e.2,
             None => {
-                let known: Vec<_> = ENGINES.iter().map(|(name, _)| *name).collect();
+                let known: Vec<_> = ENGINES.iter().map(|e| e.0).collect();
                 eprintln!(
                     "plume: moteur de recherche inconnu « {value} » dans config.txt, ignoré (valeurs possibles : {})",
                     known.join(", ")
@@ -156,17 +181,26 @@ fn search_engine(config: &str) -> &'static str {
     engine
 }
 
-/// Lit `adblock = on|off` (la dernière valide l'emporte) ; « on » par défaut.
-fn adblock_enabled(config: &str) -> bool {
+/// Lit `<key> = on|off` (la dernière valide l'emporte) ; « on » par défaut.
+fn switch(config: &str, key: &str) -> bool {
     let mut on = true;
-    for value in config_values(config, "adblock") {
+    for value in config_values(config, key) {
         match value.to_ascii_lowercase().as_str() {
             "on" => on = true,
             "off" => on = false,
-            _ => eprintln!("plume: valeur « {value} » invalide pour adblock dans config.txt, ignorée (on ou off)"),
+            _ => eprintln!("plume: valeur « {value} » invalide pour {key} dans config.txt, ignorée (on ou off)"),
         }
     }
     on
+}
+
+fn adblock_enabled(config: &str) -> bool {
+    switch(config, "adblock")
+}
+
+/// `history = off` : rien n'est enregistré (l'historique existant reste proposé).
+fn history_enabled(config: &str) -> bool {
+    switch(config, "history")
 }
 
 /// Lit `unload_after = <minutes>` (la dernière valide l'emporte) ; 5 par défaut,
@@ -199,6 +233,14 @@ fn bar_rect(w: f64) -> Rect {
     }
 }
 
+/// Barre agrandie à toute la fenêtre : la liste de suggestions passe par-dessus la page.
+fn overlay_rect(w: f64, h: f64) -> Rect {
+    Rect {
+        position: LogicalPosition::new(0.0, 0.0).into(),
+        size: LogicalSize::new(w, h.max(BAR_H)).into(),
+    }
+}
+
 fn content_rect(w: f64, h: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, BAR_H).into(),
@@ -211,11 +253,22 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (s.width, s.height)
 }
 
+/// Pages enregistrées dans l'historique : http(s), hors nouvel onglet et pages de résultats.
+fn records(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && !is_newtab(url) && !is_search_url(url)
+}
+
+/// Le texte tapé est une adresse (sinon c'est une recherche) : même règle que `normalize`.
+fn is_address(input: &str) -> bool {
+    let s = input.trim();
+    s.contains("://") || (s.contains('.') && !s.contains(' '))
+}
+
 fn normalize(input: &str, search: &str) -> String {
     let s = input.trim();
     if s.contains("://") {
         s.into()
-    } else if s.contains('.') && !s.contains(' ') {
+    } else if is_address(s) {
         format!("https://{s}")
     } else {
         format!("{search}{}", urlencoding::encode(s))
@@ -246,6 +299,8 @@ fn parse_ipc(body: &str) -> Option<Msg> {
         Some(("go", url)) => Msg::Navigate(url.into()),
         Some(("tab", i)) => Msg::Switch(i.parse().ok()?),
         Some(("close", i)) => Msg::CloseAt(i.parse().ok()?),
+        Some(("q", text)) => Msg::Query(text.into()),
+        Some(("list", on)) => Msg::Overlay(on == "1"),
         _ if body == "new" => Msg::NewTab,
         _ if body == "close" => Msg::CloseTab,
         _ if body == "drag" => Msg::Drag,
@@ -404,6 +459,116 @@ fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &R
     true
 }
 
+/// Domaine affiché sous une suggestion (sans « www. »), ou l'URL si elle n'en a pas.
+fn display_host(url: &str) -> String {
+    match adblock::host(url) {
+        Some(h) => h.strip_prefix("www.").map_or(h.clone(), str::to_owned),
+        None => url.to_owned(),
+    }
+}
+
+/// Ligne de suggestion : (genre, titre, domaine, cible). Genres : « go », « search » et
+/// « hist » (cible = URL à ouvrir), « tab » (cible = indice de l'onglet).
+type Suggestion = (&'static str, String, String, String);
+
+/// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
+/// ouverts qui correspondent, puis l'historique classé par pertinence.
+fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &History, now: u64) -> Vec<Suggestion> {
+    let text = text.trim();
+    let mut out: Vec<Suggestion> = Vec::new();
+    if text.is_empty() {
+        return out;
+    }
+    if is_address(text) {
+        out.push(("go", format!("Aller à {text}"), String::new(), normalize(text, search)));
+    }
+    // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
+    let engine = engine_label(search);
+    let query = format!("{search}{}", urlencoding::encode(text));
+    out.push(("search", format!("Rechercher « {text} » avec {engine}"), String::new(), query));
+
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let mut open: Vec<&str> = Vec::new();
+    for (i, t) in tabs.iter().enumerate() {
+        if open.len() == MAX_TAB_SUGGESTIONS {
+            break;
+        }
+        let hay = format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase());
+        if i != active && !is_newtab(&t.url) && words.iter().all(|w| hay.contains(w.as_str())) {
+            open.push(&t.url);
+            let host = display_host(&t.url);
+            let title = if t.title.is_empty() { host.clone() } else { t.title.clone() };
+            out.push(("tab", title, host, i.to_string()));
+        }
+    }
+
+    let room = MAX_SUGGESTIONS.saturating_sub(out.len());
+    let found = history.search(text, room + open.len(), now);
+    for e in found.into_iter().filter(|e| !open.contains(&e.url.as_str())).take(room) {
+        let host = if e.host().is_empty() { e.url.clone() } else { e.host().to_owned() };
+        let title = if e.title.is_empty() { host.clone() } else { e.title.clone() };
+        out.push(("hist", title, host, e.url.clone()));
+    }
+    out
+}
+
+/// Appel `suggest(texte, lignes, complétion)` pour la barre (chaînes échappées par js_str).
+fn suggest_js(text: &str, rows: &[Suggestion], completion: Option<&str>) -> String {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(kind, title, host, target)| format!("[{},{},{},{}]", js_str(kind), js_str(title), js_str(host), js_str(target)))
+        .collect();
+    format!("suggest({},[{}],{})", js_str(text), rows.join(","), js_str(completion.unwrap_or("")))
+}
+
+/// Remet la barre au premier plan : créée avant les pages, elle est sinon dessous, et la
+/// liste de suggestions serait cachée. macOS : tri des sous-vues de la vue de contenu
+/// (sans retirer la vue, donc sans perdre le focus clavier) ; Windows : SetWindowPos(HWND_TOP)
+/// sur la fenêtre conteneur créée par wry.
+#[cfg(target_os = "macos")]
+fn raise(bar: &WebView) {
+    use objc2_app_kit::NSView;
+    use objc2_foundation::NSComparisonResult;
+    use std::{ffi::c_void, ptr::NonNull};
+    use wry::WebViewExtMacOS;
+
+    unsafe extern "C-unwind" fn bar_last(a: NonNull<NSView>, b: NonNull<NSView>, bar: *mut c_void) -> NSComparisonResult {
+        let bar = bar.cast::<NSView>();
+        if a.as_ptr() == bar {
+            NSComparisonResult::Descending
+        } else if b.as_ptr() == bar {
+            NSComparisonResult::Ascending
+        } else {
+            NSComparisonResult::Same
+        }
+    }
+    let webview = bar.webview();
+    let view: &NSView = &webview;
+    if let Some(parent) = unsafe { view.superview() } {
+        let context = std::ptr::from_ref(view).cast_mut().cast::<c_void>();
+        unsafe { parent.sortSubviewsUsingFunction_context(bar_last, context) };
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn raise(bar: &WebView) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos},
+    };
+    use wry::WebViewExtWindows;
+    let mut hwnd = HWND::default();
+    unsafe {
+        if bar.controller().ParentWindow(&mut hwnd).is_ok() {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Linux : pas encore géré (la liste peut passer sous la page).
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn raise(_: &WebView) {}
+
 fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
     // La barre n'affiche jamais plume://newtab : URL et titre vides → « Nouvel onglet ».
@@ -428,6 +593,8 @@ fn main() -> wry::Result<()> {
     let unload = unload_after(&config);
     let allowlist = adblock::Allowlist::load(config_dir.map(|d| d.join("allowlist.txt")));
     let blocker = Blocker::new(adblock_enabled(&config), allowlist);
+    let record = history_enabled(&config);
+    let mut history = History::load(data_dir().map(|d| d.join("history.txt")));
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let builder = WindowBuilder::new()
@@ -493,6 +660,8 @@ fn main() -> wry::Result<()> {
     let mut next_id = 1;
     let mut fullscreen = false;
     let mut next_check = Instant::now() + UNLOAD_CHECK;
+    let mut flush_at: Option<Instant> = None;
+    let mut overlay = false;
     window.set_visible(true);
 
     event_loop.run(move |event, _, control_flow| {
@@ -500,25 +669,31 @@ fn main() -> wry::Result<()> {
         // L'onglet actif est rafraîchi à chaque événement : au moment où on le quitte,
         // `last_active` vaut donc l'instant du changement.
         tabs[active].last_active = now;
-        *control_flow = match unload {
-            Some(after) => {
-                // Déchargement : drop du webview, on ne garde que l'URL et le titre.
-                if now >= next_check {
-                    next_check = now + UNLOAD_CHECK;
-                    let idle = tabs.iter().map(|t| (t.view.is_some(), t.last_active));
-                    let unloaded = tabs_to_unload(idle, active, now, after);
-                    for &i in &unloaded {
-                        tabs[i].view = None;
-                        tabs[i].loading = false;
-                    }
-                    if !unloaded.is_empty() {
-                        render(&bar, &tabs, active, &blocker);
-                    }
-                }
-                ControlFlow::WaitUntil(next_check)
+        // Déchargement : drop du webview, on ne garde que l'URL et le titre.
+        if let Some(after) = unload
+            && now >= next_check
+        {
+            next_check = now + UNLOAD_CHECK;
+            let idle = tabs.iter().map(|t| (t.view.is_some(), t.last_active));
+            let unloaded = tabs_to_unload(idle, active, now, after);
+            for &i in &unloaded {
+                tabs[i].view = None;
+                tabs[i].loading = false;
             }
-            None => ControlFlow::Wait,
-        };
+            if !unloaded.is_empty() {
+                render(&bar, &tabs, active, &blocker);
+            }
+        }
+        // Historique : écrit au plus tard HISTORY_FLUSH après la première visite non écrite.
+        if history.dirty() {
+            let at = *flush_at.get_or_insert(now + HISTORY_FLUSH);
+            if now >= at {
+                history.flush();
+                flush_at = None;
+            }
+        }
+        let deadline = [unload.map(|_| next_check), flush_at].into_iter().flatten().min();
+        *control_flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
             Event::NewEvents(StartCause::Init) => {
@@ -526,11 +701,14 @@ fn main() -> wry::Result<()> {
                 menu.init_for_nsapp();
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                history.flush();
                 *control_flow = ControlFlow::Exit
             }
+            // ⌘Q passe par ici sans CloseRequested.
+            Event::LoopDestroyed => history.flush(),
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
                 let (w, h) = logical_size(&window);
-                let _ = bar.set_bounds(bar_rect(w));
+                let _ = bar.set_bounds(if overlay { overlay_rect(w, h) } else { bar_rect(w) });
                 for view in tabs.iter().filter_map(|t| t.view.as_ref()) {
                     let _ = view.set_bounds(content_rect(w, h));
                 }
@@ -552,6 +730,22 @@ fn main() -> wry::Result<()> {
                     }
                     Msg::Zoom => {
                         window.set_maximized(!window.is_maximized());
+                        return;
+                    }
+                    Msg::Query(text) => {
+                        let now = history::now();
+                        let rows = suggestions(&text, search, &tabs, active, &history, now);
+                        let completion = history.complete(&text, now);
+                        let _ = bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
+                        return;
+                    }
+                    Msg::Overlay(on) => {
+                        overlay = on;
+                        let (w, h) = logical_size(&window);
+                        let _ = bar.set_bounds(if on { overlay_rect(w, h) } else { bar_rect(w) });
+                        if on {
+                            raise(&bar);
+                        }
                         return;
                     }
                     Msg::AdblockReady => {
@@ -624,23 +818,36 @@ fn main() -> wry::Result<()> {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
                             t.url = url;
                             t.loading = true;
+                            t.fresh_title = false;
                         }
                     }
                     Msg::Loaded(id, url) => {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
                             t.url = url;
                             t.loading = false;
+                            if record && records(&t.url) {
+                                let title = if t.fresh_title { t.title.as_str() } else { "" };
+                                history.visit(&t.url, title, history::now());
+                            }
                         }
                     }
                     Msg::Title(id, title) => {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
                             t.title = title;
+                            t.fresh_title = true;
+                            if record {
+                                history.set_title(&t.url, &t.title);
+                            }
                         }
                     }
                     _ => {}
                 }
                 render(&bar, &tabs, active, &blocker);
                 sync_adblock_item(&adblock_item, &blocker, &tabs[active].url);
+                // Un onglet créé pendant la saisie passerait au-dessus de la liste.
+                if overlay {
+                    raise(&bar);
+                }
             }
             _ => {}
         }
@@ -714,6 +921,58 @@ mod tests {
         assert_eq!(unload_after("unload_after=0"), None);
         assert_eq!(unload_after("unload_after = bientôt"), Some(Duration::from_secs(300)));
         assert_eq!(unload_after("search = ecosia\nunload_after = 1\nunload_after = -3"), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn suggestion_order() {
+        use super::{History, Tab, suggest_js, suggestions};
+        let tab = |url: &str, title: &str| Tab {
+            id: 0,
+            view: None,
+            url: url.into(),
+            title: title.into(),
+            fresh_title: true,
+            loading: false,
+            last_active: std::time::Instant::now(),
+        };
+        let tabs = [tab("https://www.lemonde.fr/", "Le Monde"), tab("https://news.example/", "Monde"), tab("plume://newtab", "")];
+        let mut h = History::parse("", None);
+        let now = 100_000_000;
+        h.visit("https://www.lemonde.fr/", "Le Monde", now);
+        h.visit("https://www.lemonde.fr/international/", "International", now);
+        for i in 0..20 {
+            h.visit(&format!("https://monde{i}.example/"), "", now);
+        }
+        let google = "https://www.google.com/search?q=";
+
+        // Recherche : en premier, puis l'onglet ouvert (pas l'actif), puis l'historique sans doublon.
+        let rows = suggestions("monde", google, &tabs, 1, &h, now);
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[0].0, "search");
+        assert_eq!(rows[0].1, "Rechercher « monde » avec Google");
+        assert_eq!(rows[0].3, "https://www.google.com/search?q=monde");
+        assert_eq!((rows[1].0, rows[1].1.as_str(), rows[1].2.as_str(), rows[1].3.as_str()), ("tab", "Le Monde", "lemonde.fr", "0"));
+        assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
+
+        // Adresse : « Aller à » en premier, la recherche reste proposée.
+        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &h, now);
+        assert_eq!((rows[0].0, rows[0].3.as_str()), ("go", "https://lemonde.fr"));
+        assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
+        assert!(suggestions("  ", google, &tabs, 0, &h, now).is_empty());
+
+        // Titres de page échappés pour le JS.
+        let js = suggest_js("a\"b", &[("hist", "</script>\"".into(), "x".into(), "u".into())], None);
+        assert_eq!(js, r#"suggest("a\"b",[["hist","</script>\"","x","u"]],"")"#);
+    }
+
+    #[test]
+    fn history_config() {
+        assert!(super::history_enabled(""));
+        assert!(!super::history_enabled("history = off"));
+        assert!(super::records("https://example.com/"));
+        for url in ["plume://newtab", "http://plume.newtab/", "https://duckduckgo.com/?q=x", "file:///tmp/a.html"] {
+            assert!(!super::records(url), "{url}");
+        }
     }
 
     #[test]

@@ -16,6 +16,21 @@ Fichier `config.txt`, une option par ligne (`clé = valeur`, lignes `#` ignorée
 | `search` | `google`, `duckduckgo`, `brave`, `startpage`, `ecosia` | `google` |
 | `unload_after` | minutes avant déchargement d'un onglet inactif, `0` = jamais | `5` |
 | `adblock` | `on`, `off` | `on` |
+| `history` | `on`, `off` (rien n'est enregistré) | `on` |
+
+## Historique et suggestions
+
+Pendant la saisie dans la barre, une liste s'affiche par-dessus la page : rechercher le texte
+(ou aller à l'adresse tapée), les onglets ouverts qui correspondent, puis l'historique classé par
+fréquence et récence. ↑/↓ pour choisir, Entrée pour ouvrir, Tab pour compléter l'adresse,
+Échap ou un clic à côté pour fermer.
+
+L'historique (pages http/https visitées, sans les pages de résultats des moteurs de recherche) est
+un fichier texte, `history.txt`, dans le dossier de données de Plume
+(`~/Library/Application Support/Plume`, `%APPDATA%\Plume` ou `~/.local/share/plume`). Il est
+chargé au démarrage et réécrit au plus toutes les 30 s et à la fermeture. Il garde au plus 5 000
+pages : les moins visitées et les plus anciennes sont retirées en premier. Pour l'effacer, supprimez
+ce fichier quand Plume est fermé.
 
 ## Bloqueur de pubs et de traqueurs (macOS)
 
