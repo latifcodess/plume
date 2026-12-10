@@ -113,6 +113,7 @@ impl Blocker {
     }
 
     /// Faut-il bloquer sur cette page ? Jamais sur plume://newtab ni sur un site en exception.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // utilisé par la partie macOS
     pub fn should_block(&self, url: &str) -> bool {
         self.enabled && !crate::is_newtab(url) && !self.excepted(url)
     }

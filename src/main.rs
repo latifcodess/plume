@@ -122,6 +122,7 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 /// Données de Plume (cache du bloqueur) : ~/Library/Application Support/Plume sur macOS.
+#[cfg(target_os = "macos")]
 fn data_dir() -> Option<PathBuf> {
     plume_dir(dirs::data_dir())
 }
