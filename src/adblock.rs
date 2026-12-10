@@ -1,0 +1,322 @@
+//! Bloqueur de pubs et de traqueurs natif.
+//!
+//! macOS : liste WKContentRuleList (EasyList + EasyPrivacy convertis, voir
+//! scripts/update-adblock.py), compilée une seule fois puis gardée en cache par
+//! WKContentRuleListStore. Ailleurs : tout compile, mais rien n'est bloqué.
+//!
+//! Exceptions par site : la liste est retirée du WKUserContentController de
+//! l'onglet au début de chaque navigation vers un site en exception, et remise
+//! sinon. Le changement se fait de façon synchrone dans le handler de début de
+//! chargement, avant que les sous-ressources de la page ne partent.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use wry::WebView;
+
+/// Hôte d'une URL http(s), en minuscules, sans identifiants ni port.
+pub fn host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next()?, // [::1]:8080
+        None => host.split(':').next()?,
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// allowlist.txt : un domaine par ligne, lignes « # » ignorées (et conservées à la réécriture).
+pub struct Allowlist {
+    lines: Vec<String>,
+    path: Option<PathBuf>,
+}
+
+impl Allowlist {
+    pub fn parse(text: &str, path: Option<PathBuf>) -> Self {
+        Allowlist { lines: text.lines().map(str::to_owned).collect(), path }
+    }
+
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        Self::parse(&text, path)
+    }
+
+    fn domain(line: &str) -> Option<String> {
+        let d = line.trim();
+        if d.is_empty() || d.starts_with('#') {
+            return None;
+        }
+        Some(d.trim_start_matches("*.").trim_matches('.').to_ascii_lowercase())
+    }
+
+    /// example.com couvre example.com et tous ses sous-domaines.
+    fn line_covers(line: &str, host: &str) -> bool {
+        Self::domain(line).is_some_and(|d| host == d || host.strip_suffix(&d).is_some_and(|p| p.ends_with('.')))
+    }
+
+    pub fn covers(&self, host: &str) -> bool {
+        self.lines.iter().any(|l| Self::line_covers(l, host))
+    }
+
+    /// Bascule l'exception pour `host` ; renvoie `true` si le site est désormais en exception.
+    /// Désactiver retire toutes les lignes qui couvrent l'hôte ; activer ajoute l'hôte sans « www. ».
+    pub fn toggle(&mut self, host: &str) -> bool {
+        let excepted = if self.covers(host) {
+            self.lines.retain(|l| !Self::line_covers(l, host));
+            false
+        } else {
+            self.lines.push(host.strip_prefix("www.").unwrap_or(host).to_owned());
+            true
+        };
+        self.save();
+        excepted
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, text));
+        if let Err(e) = written {
+            eprintln!("plume: impossible d'écrire {} : {e}", path.display());
+        }
+    }
+}
+
+pub struct Blocker {
+    /// `adblock = on` et plateforme prise en charge (macOS).
+    enabled: bool,
+    allow: RefCell<Allowlist>,
+    #[cfg(target_os = "macos")]
+    list: RefCell<Option<objc2::rc::Retained<objc2_web_kit::WKContentRuleList>>>,
+}
+
+impl Blocker {
+    pub fn new(enabled: bool, allow: Allowlist) -> Rc<Self> {
+        Rc::new(Blocker {
+            enabled: enabled && cfg!(target_os = "macos"),
+            allow: RefCell::new(allow),
+            #[cfg(target_os = "macos")]
+            list: RefCell::new(None),
+        })
+    }
+
+    /// Le bloqueur peut agir (activé dans config.txt, sur une plateforme prise en charge).
+    pub fn active(&self) -> bool {
+        self.enabled
+    }
+
+    /// Le site de cette URL est en exception.
+    pub fn excepted(&self, url: &str) -> bool {
+        host(url).is_some_and(|h| self.allow.borrow().covers(&h))
+    }
+
+    /// Faut-il bloquer sur cette page ? Jamais sur plume://newtab ni sur un site en exception.
+    pub fn should_block(&self, url: &str) -> bool {
+        self.enabled && !crate::is_newtab(url) && !self.excepted(url)
+    }
+
+    /// Bascule l'exception du site de `url` ; `None` si l'URL n'a pas de domaine.
+    pub fn toggle(&self, url: &str) -> Option<bool> {
+        let host = host(url)?;
+        Some(self.allow.borrow_mut().toggle(&host))
+    }
+
+    /// Accroche du bloqueur pour un onglet : à créer avant le WebView, à lier après.
+    pub fn hook(self: &Rc<Self>) -> TabHook {
+        TabHook {
+            blocker: self.clone(),
+            #[cfg(target_os = "macos")]
+            ctl: Rc::new(std::cell::OnceCell::new()),
+        }
+    }
+}
+
+/// Lien entre un onglet et le bloqueur (le handler de chargement est créé avant le WebView).
+#[derive(Clone)]
+pub struct TabHook {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    blocker: Rc<Blocker>,
+    #[cfg(target_os = "macos")]
+    ctl: Rc<std::cell::OnceCell<objc2::rc::Retained<objc2_web_kit::WKUserContentController>>>,
+}
+
+#[cfg(not(target_os = "macos"))]
+mod platform {
+    use super::*;
+
+    impl Blocker {
+        pub fn start(self: &Rc<Self>, _on_ready: impl Fn() + 'static) {}
+        pub fn apply(&self, _view: &WebView, _url: &str) {}
+    }
+
+    impl TabHook {
+        pub fn bind(&self, _view: &WebView) {}
+        pub fn navigating(&self, _url: &str) {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+    use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
+    use wry::WebViewExtMacOS;
+
+    const RULES: &str = include_str!("adblock-rules.json");
+    const ID_PREFIX: &str = "plume-adblock-";
+
+    impl Blocker {
+        /// Charge la liste depuis le cache WebKit, ou la compile (quelques secondes, une
+        /// seule fois par version de la liste). `on_ready` est appelé sur le thread principal.
+        pub fn start(self: &Rc<Self>, on_ready: impl Fn() + 'static) {
+            if !self.enabled {
+                return;
+            }
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let Some(dir) = crate::data_dir().map(|d| d.join("ContentRuleLists")) else { return };
+            let _ = std::fs::create_dir_all(&dir);
+            let dir = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&dir.to_string_lossy()), true);
+            let Some(store) = (unsafe { WKContentRuleListStore::storeWithURL(Some(&dir), mtm) }) else {
+                eprintln!("plume: bloqueur indisponible (magasin de règles WebKit)");
+                return;
+            };
+            let id = format!("{ID_PREFIX}{}", env!("PLUME_ADBLOCK_HASH"));
+            let ns_id = NSString::from_str(&id);
+            let ready: Rc<dyn Fn(Retained<WKContentRuleList>)> = {
+                let (this, store) = (self.clone(), store.clone());
+                Rc::new(move |list| {
+                    *this.list.borrow_mut() = Some(list);
+                    on_ready();
+                    remove_old_lists(&store, &id);
+                })
+            };
+
+            let compile_store = store.clone();
+            let lookup = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
+                if let Some(list) = unsafe { Retained::retain(list) } {
+                    eprintln!("plume: bloqueur prêt (cache)");
+                    return ready(list);
+                }
+                let ready = ready.clone();
+                let start = std::time::Instant::now();
+                let compiled = RcBlock::new(move |list: *mut WKContentRuleList, err: *mut NSError| {
+                    match unsafe { Retained::retain(list) } {
+                        Some(list) => {
+                            eprintln!("plume: bloqueur compilé en {:.1} s", start.elapsed().as_secs_f32());
+                            ready(list)
+                        }
+                        None => eprintln!(
+                            "plume: échec de compilation de la liste de blocage : {}",
+                            unsafe { err.as_ref() }.map_or("erreur inconnue".into(), |e| e.localizedDescription().to_string())
+                        ),
+                    }
+                });
+                let id = NSString::from_str(&format!("{ID_PREFIX}{}", env!("PLUME_ADBLOCK_HASH")));
+                unsafe {
+                    compile_store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                        Some(&id),
+                        Some(&NSString::from_str(RULES)),
+                        Some(&compiled),
+                    )
+                };
+            });
+            unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&ns_id), Some(&lookup)) };
+        }
+
+        /// Met la liste sur le WebView selon le site affiché (après « prêt » ou une bascule).
+        pub fn apply(&self, view: &WebView, url: &str) {
+            self.apply_to(&view.manager(), url);
+        }
+
+        fn apply_to(&self, ctl: &WKUserContentController, url: &str) {
+            let list = self.list.borrow();
+            let Some(list) = list.as_ref() else { return };
+            unsafe {
+                // Retirer puis remettre : jamais de doublon, et sans effet si absente.
+                ctl.removeContentRuleList(list);
+                if self.should_block(url) {
+                    ctl.addContentRuleList(list);
+                }
+            }
+        }
+    }
+
+    impl TabHook {
+        pub fn bind(&self, view: &WebView) {
+            let _ = self.ctl.set(view.manager());
+        }
+
+        /// À appeler au début de chaque navigation de la page principale.
+        pub fn navigating(&self, url: &str) {
+            if let Some(ctl) = self.ctl.get() {
+                self.blocker.apply_to(ctl, url);
+            }
+        }
+    }
+
+    /// Supprime du cache les versions précédentes de la liste.
+    fn remove_old_lists(store: &Retained<WKContentRuleListStore>, current: &str) {
+        let (owner, current) = (store.clone(), current.to_owned());
+        let cleanup = RcBlock::new(move |ids: *mut NSArray<NSString>| {
+            let Some(ids) = (unsafe { ids.as_ref() }) else { return };
+            for id in ids.iter() {
+                let name = id.to_string();
+                if name.starts_with(ID_PREFIX) && name != current {
+                    let done = RcBlock::new(|_: *mut NSError| {});
+                    unsafe { owner.removeContentRuleListForIdentifier_completionHandler(Some(&id), Some(&done)) };
+                }
+            }
+        });
+        unsafe { store.getAvailableContentRuleListIdentifiers(Some(&cleanup)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host("https://www.Example.com/a?b").as_deref(), Some("www.example.com"));
+        assert_eq!(host("http://user:pw@m.example.com:8080/x").as_deref(), Some("m.example.com"));
+        assert_eq!(host("https://[::1]:8080/").as_deref(), Some("::1"));
+        assert_eq!(host("https://example.com.").as_deref(), Some("example.com"));
+        assert_eq!(host("plume://newtab"), None);
+        assert_eq!(host("about:blank"), None);
+    }
+
+    #[test]
+    fn allowlist_covers_subdomains() {
+        let a = Allowlist::parse("# commentaire\nexample.com\n  *.foo.org \n\n", None);
+        for h in ["example.com", "www.example.com", "m.example.com", "foo.org", "a.b.foo.org"] {
+            assert!(a.covers(h), "{h}");
+        }
+        for h in ["notexample.com", "example.com.evil.net", "commentaire", "org"] {
+            assert!(!a.covers(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn allowlist_toggle() {
+        let mut a = Allowlist::parse("# garder\nexample.com\n", None);
+        assert!(!a.toggle("www.example.com")); // couvert par example.com → retiré
+        assert!(!a.covers("example.com"));
+        assert!(a.toggle("www.example.com")); // ajouté sans « www. »
+        assert!(a.covers("m.example.com"));
+        assert_eq!(a.lines, ["# garder", "example.com"]);
+    }
+
+    #[test]
+    fn newtab_is_never_blocked() {
+        let b = Blocker::new(true, Allowlist::parse("example.com", None));
+        assert!(!b.should_block("plume://newtab"));
+        assert!(!b.should_block("https://www.example.com/"));
+        assert_eq!(b.should_block("https://news.site/"), cfg!(target_os = "macos"));
+        let off = Blocker::new(false, Allowlist::parse("", None));
+        assert!(!off.should_block("https://news.site/"));
+    }
+}

@@ -1,9 +1,14 @@
+mod adblock;
+
 use std::{
     borrow::Cow,
     fmt::Write as _,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
+
+use adblock::Blocker;
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
@@ -41,6 +46,10 @@ enum Msg {
     Zoom,
     /// Passe la barre en mode saisie avec le focus clavier ; `true` = champ vide.
     Edit(bool),
+    /// Bascule l'exception du bloqueur pour le site de l'onglet actif.
+    ToggleAdblock,
+    /// La liste de blocage est prête (chargée du cache ou compilée).
+    AdblockReady,
 }
 
 struct Tab {
@@ -102,10 +111,19 @@ const ENGINES: &[(&str, &str)] = &[
     ("ecosia", "https://www.ecosia.org/search?q="),
 ];
 
+/// Dossier Plume dans `base` : « Plume », ou « plume » sous Linux.
+fn plume_dir(base: Option<PathBuf>) -> Option<PathBuf> {
+    Some(base?.join(if cfg!(target_os = "linux") { "plume" } else { "Plume" }))
+}
+
 /// ~/Library/Application Support/Plume, %APPDATA%\Plume ou ~/.config/plume.
-fn config_path() -> Option<PathBuf> {
-    let dir = if cfg!(target_os = "linux") { "plume" } else { "Plume" };
-    Some(dirs::config_dir()?.join(dir).join("config.txt"))
+fn config_dir() -> Option<PathBuf> {
+    plume_dir(dirs::config_dir())
+}
+
+/// Données de Plume (cache du bloqueur) : ~/Library/Application Support/Plume sur macOS.
+fn data_dir() -> Option<PathBuf> {
+    plume_dir(dirs::data_dir())
 }
 
 /// Valeurs des lignes `<key> = <valeur>` de config.txt, dans l'ordre du fichier.
@@ -137,6 +155,19 @@ fn search_engine(config: &str) -> &'static str {
     engine
 }
 
+/// Lit `adblock = on|off` (la dernière valide l'emporte) ; « on » par défaut.
+fn adblock_enabled(config: &str) -> bool {
+    let mut on = true;
+    for value in config_values(config, "adblock") {
+        match value.to_ascii_lowercase().as_str() {
+            "on" => on = true,
+            "off" => on = false,
+            _ => eprintln!("plume: valeur « {value} » invalide pour adblock dans config.txt, ignorée (on ou off)"),
+        }
+    }
+    on
+}
+
 /// Lit `unload_after = <minutes>` (la dernière valide l'emporte) ; 5 par défaut,
 /// 0 désactive le déchargement (`None`). Une valeur invalide est signalée puis ignorée.
 fn unload_after(config: &str) -> Option<Duration> {
@@ -152,7 +183,7 @@ fn unload_after(config: &str) -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
 }
 
-fn is_newtab(url: &str) -> bool {
+pub(crate) fn is_newtab(url: &str) -> bool {
     let rest = url
         .strip_prefix("plume://")
         .or_else(|| url.strip_prefix("http://plume."))
@@ -224,7 +255,11 @@ fn parse_ipc(body: &str) -> Option<Msg> {
 
 /// Menu natif : ses raccourcis marchent quel que soit le webview qui a le focus,
 /// et les items Édition prédéfinis font marcher copier/coller dans les pages.
-fn build_menu() -> Menu {
+/// Libellés de l'item du bloqueur selon l'état du site.
+const ADBLOCK_OFF: &str = "Désactiver le bloqueur sur ce site";
+const ADBLOCK_ON: &str = "Réactiver le bloqueur sur ce site";
+
+fn build_menu() -> (Menu, MenuItem) {
     let item = |id: &str, text: &str, accel: &str| MenuItem::with_id(id, text, true, accel.parse().ok());
     let file = Submenu::with_items(
         "Fichier",
@@ -237,6 +272,8 @@ fn build_menu() -> Menu {
         ],
     )
     .expect("menu Fichier");
+    let adblock = item("adblock", ADBLOCK_OFF, "CmdOrCtrl+Shift+B");
+    file.append_items(&[&PredefinedMenuItem::separator(), &adblock]).expect("menu Fichier");
     #[cfg(not(target_os = "macos"))]
     file.append_items(&[&PredefinedMenuItem::separator(), &PredefinedMenuItem::quit(Some("Quitter"))])
         .expect("menu Fichier");
@@ -280,13 +317,27 @@ fn build_menu() -> Menu {
         let _ = menu.append(&app);
     }
     let _ = menu.append_items(&[&file, &edit, &tabs]);
-    menu
+    (menu, adblock)
 }
 
-fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) -> wry::Result<WebView> {
+/// Met l'item du bloqueur en phase avec le site de l'onglet actif.
+fn sync_adblock_item(item: &MenuItem, blocker: &Blocker, url: &str) {
+    item.set_enabled(blocker.active() && adblock::host(url).is_some());
+    item.set_text(if blocker.excepted(url) { ADBLOCK_ON } else { ADBLOCK_OFF });
+}
+
+fn open_tab(
+    window: &Window,
+    proxy: &EventLoopProxy<Msg>,
+    blocker: &Rc<Blocker>,
+    id: u32,
+    url: &str,
+) -> wry::Result<WebView> {
     let (w, h) = logical_size(window);
     let (p, pt) = (proxy.clone(), proxy.clone());
-    WebViewBuilder::new()
+    let hook = blocker.hook();
+    let nav_hook = hook.clone();
+    let view = WebViewBuilder::new()
         .with_custom_protocol("plume".into(), |_, req| {
             let (status, body) = match is_newtab(&req.uri().to_string()) {
                 true => (200, include_str!("newtab.html")),
@@ -300,16 +351,24 @@ fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) ->
         })
         .with_url(url)
         .with_bounds(content_rect(w, h))
+        // Builds de debug : pages inspectables depuis Safari (menu Développement › Plume).
+        .with_devtools(cfg!(debug_assertions))
         .with_on_page_load_handler(move |ev, url| {
             let _ = p.send_event(match ev {
-                PageLoadEvent::Started => Msg::Started(id, url),
+                PageLoadEvent::Started => {
+                    // Synchrone, avant les sous-ressources : bloqueur mis ou retiré selon le site.
+                    nav_hook.navigating(&url);
+                    Msg::Started(id, url)
+                }
                 PageLoadEvent::Finished => Msg::Loaded(id, url),
             });
         })
         .with_document_title_changed_handler(move |title| {
             let _ = pt.send_event(Msg::Title(id, title));
         })
-        .build_as_child(window)
+        .build_as_child(window)?;
+    hook.bind(&view);
+    Ok(view)
 }
 
 fn hide(tab: &Tab) {
@@ -319,8 +378,8 @@ fn hide(tab: &Tab) {
 }
 
 /// Affiche un onglet, en recréant son webview s'il était déchargé.
-fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) {
-    if wake(tab, window, proxy)
+fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &Rc<Blocker>) {
+    if wake(tab, window, proxy, blocker)
         && let Some(view) = &tab.view
     {
         let _ = view.set_visible(true);
@@ -328,9 +387,9 @@ fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) {
 }
 
 /// Recrée le webview d'un onglet déchargé (il apparaît visible). `false` si la création échoue.
-fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) -> bool {
+fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &Rc<Blocker>) -> bool {
     if tab.view.is_none() {
-        match open_tab(window, proxy, tab.id, &tab.url) {
+        match open_tab(window, proxy, blocker, tab.id, &tab.url) {
             Ok(view) => {
                 tab.view = Some(view);
                 tab.loading = true;
@@ -344,7 +403,7 @@ fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) -> bool {
     true
 }
 
-fn render(bar: &WebView, tabs: &[Tab], active: usize) {
+fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
     // La barre n'affiche jamais plume://newtab : URL et titre vides → « Nouvel onglet ».
     let page = |t: &Tab, s: &str| js_str(if is_newtab(&t.url) { "" } else { s });
@@ -352,13 +411,22 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize) {
     let titles = join(&|t| page(t, &t.title));
     let loading = join(&|t| t.loading.to_string());
     let unloaded = join(&|t| t.view.is_none().to_string());
-    let _ = bar.evaluate_script(&format!("render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}])"));
+    let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url)).to_string());
+    let _ = bar.evaluate_script(&format!(
+        "render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}], [{excepted}])"
+    ));
 }
 
 fn main() -> wry::Result<()> {
-    let config = config_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let config_dir = config_dir();
+    let config = config_dir
+        .as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join("config.txt")).ok())
+        .unwrap_or_default();
     let search = search_engine(&config);
     let unload = unload_after(&config);
+    let allowlist = adblock::Allowlist::load(config_dir.map(|d| d.join("allowlist.txt")));
+    let blocker = Blocker::new(adblock_enabled(&config), allowlist);
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let builder = WindowBuilder::new()
@@ -390,7 +458,7 @@ fn main() -> wry::Result<()> {
         })
         .build_as_child(&window)?;
 
-    let menu = build_menu();
+    let (menu, adblock_item) = build_menu();
     #[cfg(target_os = "windows")]
     {
         use tao::platform::windows::WindowExtWindows;
@@ -406,6 +474,7 @@ fn main() -> wry::Result<()> {
         let msgs = match e.id.as_ref() {
             "new" => vec![Msg::NewTab, Msg::Edit(true)],
             "url" => vec![Msg::Edit(false)],
+            "adblock" => vec![Msg::ToggleAdblock],
             id => parse_ipc(id).into_iter().collect(),
         };
         for m in msgs {
@@ -413,7 +482,12 @@ fn main() -> wry::Result<()> {
         }
     })));
 
-    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, NEWTAB)?, NEWTAB)];
+    let p = proxy.clone();
+    blocker.start(move || {
+        let _ = p.send_event(Msg::AdblockReady);
+    });
+
+    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, &blocker, 0, NEWTAB)?, NEWTAB)];
     let mut active = 0;
     let mut next_id = 1;
     let mut fullscreen = false;
@@ -437,7 +511,7 @@ fn main() -> wry::Result<()> {
                         tabs[i].loading = false;
                     }
                     if !unloaded.is_empty() {
-                        render(&bar, &tabs, active);
+                        render(&bar, &tabs, active, &blocker);
                     }
                 }
                 ControlFlow::WaitUntil(next_check)
@@ -479,6 +553,23 @@ fn main() -> wry::Result<()> {
                         window.set_maximized(!window.is_maximized());
                         return;
                     }
+                    Msg::AdblockReady => {
+                        for t in &tabs {
+                            if let Some(view) = &t.view {
+                                blocker.apply(view, &t.url);
+                            }
+                        }
+                    }
+                    Msg::ToggleAdblock => {
+                        let t = &tabs[active];
+                        if blocker.active()
+                            && blocker.toggle(&t.url).is_some()
+                            && let Some(view) = &t.view
+                        {
+                            blocker.apply(view, &t.url);
+                            let _ = view.reload();
+                        }
+                    }
                     Msg::Edit(clear) => {
                         let _ = bar.focus();
                         let _ = bar.evaluate_script(if clear { "edit('')" } else { "edit()" });
@@ -498,7 +589,7 @@ fn main() -> wry::Result<()> {
                         tabs[active].url = url;
                     }
                     Msg::NewTab => {
-                        if let Ok(view) = open_tab(&window, &proxy, next_id, NEWTAB) {
+                        if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, NEWTAB) {
                             hide(&tabs[active]);
                             tabs.push(Tab::new(next_id, view, NEWTAB));
                             active = tabs.len() - 1;
@@ -508,7 +599,7 @@ fn main() -> wry::Result<()> {
                     Msg::CloseTab if tabs.len() > 1 => {
                         tabs.remove(active); // drop = webview détruit, RAM libérée
                         active = active.min(tabs.len() - 1);
-                        show(&mut tabs[active], &window, &proxy);
+                        show(&mut tabs[active], &window, &proxy, &blocker);
                     }
                     Msg::CloseAt(i) if i < tabs.len() && tabs.len() > 1 => {
                         tabs.remove(i);
@@ -516,16 +607,16 @@ fn main() -> wry::Result<()> {
                             active -= 1; // même onglet actif, décalé d'un cran
                         } else if i == active {
                             active = active.min(tabs.len() - 1);
-                            show(&mut tabs[active], &window, &proxy);
+                            show(&mut tabs[active], &window, &proxy, &blocker);
                         }
                     }
                     Msg::Switch(i) if i < tabs.len() && i != active => {
                         // Un onglet déchargé est recréé ; si ça échoue, on reste où on est.
-                        if wake(&mut tabs[i], &window, &proxy) {
+                        if wake(&mut tabs[i], &window, &proxy, &blocker) {
                             hide(&tabs[active]);
                             active = i;
                             tabs[active].last_active = now;
-                            show(&mut tabs[active], &window, &proxy);
+                            show(&mut tabs[active], &window, &proxy, &blocker);
                         }
                     }
                     Msg::Started(id, url) => {
@@ -547,7 +638,8 @@ fn main() -> wry::Result<()> {
                     }
                     _ => {}
                 }
-                render(&bar, &tabs, active);
+                render(&bar, &tabs, active, &blocker);
+                sync_adblock_item(&adblock_item, &blocker, &tabs[active].url);
             }
             _ => {}
         }
@@ -621,5 +713,14 @@ mod tests {
         assert_eq!(unload_after("unload_after=0"), None);
         assert_eq!(unload_after("unload_after = bientôt"), Some(Duration::from_secs(300)));
         assert_eq!(unload_after("search = ecosia\nunload_after = 1\nunload_after = -3"), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn adblock_config() {
+        use super::adblock_enabled;
+        assert!(adblock_enabled(""));
+        assert!(!adblock_enabled("adblock = off"));
+        assert!(adblock_enabled("adblock = OFF\nadblock = on"));
+        assert!(!adblock_enabled("adblock = off\nadblock = peut-être"));
     }
 }

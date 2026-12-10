@@ -10,6 +10,14 @@ tao = "0.38.0"
 urlencoding = "2"
 wry = "0.58.2"
 
+# Bloqueur (WKContentRuleList) : mêmes versions que celles déjà tirées par wry,
+# aucune crate nouvelle, seulement quelques features en plus.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

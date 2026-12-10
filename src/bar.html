@@ -43,6 +43,11 @@
   .t.on .l { opacity: 1; }
   .t.off .l { opacity: .35; } /* onglet déchargé : un cran plus atténué */
 
+  /* Bloqueur désactivé sur ce site : petit point à gauche (masqué pendant le chargement) */
+  .d { display: none; position: absolute; left: 8px; top: 8px; width: 12px; height: 12px; }
+  .d::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--muted); }
+  .t.allow:not(.load) .d { display: block; }
+
   .x {
     position: absolute; right: 5px; top: 6px; width: 16px; height: 16px;
     display: grid; place-items: center; border-radius: 4px; color: var(--muted);
@@ -83,7 +88,7 @@
   <div id="tabs"></div>
   <input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse">
   <button id="new" title="Nouvel onglet (⌘T)"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
-  <template id="tpl"><div class="t"><span class="l"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
+  <template id="tpl"><div class="t"><span class="l"></span><span class="d" title="Bloqueur désactivé sur ce site"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
 <script>
   const $ = id => document.getElementById(id), root = document.documentElement;
   const url = $('url'), tabs = $('tabs'), tpl = $('tpl').content.firstElementChild;
@@ -134,8 +139,8 @@
 
   // Raccourcis (⌘T, ⌘W, ⌘L, ⌘1-9) : gérés par le menu natif côté Rust.
 
-  // render(urls, actif[, titres][, chargement][, déchargés]) : les trois derniers sont optionnels.
-  window.render = (list, active, titles = [], loading = [], unloaded = []) => {
+  // render(urls, actif[, titres][, chargement][, déchargés][, exceptions]) : les quatre derniers sont optionnels.
+  window.render = (list, active, titles = [], loading = [], unloaded = [], excepted = []) => {
     full = list[active] ?? '';
     root.classList.toggle('single', list.length < 2);
     while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));
@@ -145,6 +150,7 @@
       t.classList.toggle('on', i === active);
       t.classList.toggle('load', !!loading[i]);
       t.classList.toggle('off', !!unloaded[i]);
+      t.classList.toggle('allow', !!excepted[i]);
       t.firstChild.textContent = label; // textContent : jamais de HTML venant des pages
       t.title = label;
     });
