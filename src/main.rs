@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, fmt::Write as _, path::PathBuf};
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
@@ -56,6 +56,45 @@ fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
     }
 }
 
+/// Moteurs de recherche : nom dans le fichier de config → préfixe de requête.
+/// Le premier est celui par défaut.
+const ENGINES: &[(&str, &str)] = &[
+    ("google", "https://www.google.com/search?q="),
+    ("duckduckgo", "https://duckduckgo.com/?q="),
+    ("brave", "https://search.brave.com/search?q="),
+    ("startpage", "https://www.startpage.com/sp/search?query="),
+    ("ecosia", "https://www.ecosia.org/search?q="),
+];
+
+/// ~/Library/Application Support/Plume, %APPDATA%\Plume ou ~/.config/plume.
+fn config_path() -> Option<PathBuf> {
+    let dir = if cfg!(target_os = "linux") { "plume" } else { "Plume" };
+    Some(dirs::config_dir()?.join(dir).join("config.txt"))
+}
+
+/// Lit une ligne `search = <moteur>` (la dernière valide l'emporte) ;
+/// Google si la ligne manque. Un moteur inconnu est signalé puis ignoré.
+fn search_engine(config: &str) -> &'static str {
+    let mut engine = ENGINES[0].1;
+    for (key, value) in config.lines().filter_map(|l| l.split_once('=')) {
+        if key.trim() != "search" {
+            continue;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        match ENGINES.iter().find(|(name, _)| *name == value) {
+            Some((_, url)) => engine = url,
+            None => {
+                let known: Vec<_> = ENGINES.iter().map(|(name, _)| *name).collect();
+                eprintln!(
+                    "plume: moteur de recherche inconnu « {value} » dans config.txt, ignoré (valeurs possibles : {})",
+                    known.join(", ")
+                );
+            }
+        }
+    }
+    engine
+}
+
 fn is_newtab(url: &str) -> bool {
     let rest = url
         .strip_prefix("plume://")
@@ -83,14 +122,14 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (s.width, s.height)
 }
 
-fn normalize(input: &str) -> String {
+fn normalize(input: &str, search: &str) -> String {
     let s = input.trim();
     if s.contains("://") {
         s.into()
     } else if s.contains('.') && !s.contains(' ') {
         format!("https://{s}")
     } else {
-        format!("https://duckduckgo.com/?q={}", s.replace(' ', "+"))
+        format!("{search}{}", urlencoding::encode(s))
     }
 }
 
@@ -227,6 +266,9 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize) {
 }
 
 fn main() -> wry::Result<()> {
+    let search = config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or(ENGINES[0].1, |c| search_engine(&c));
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let builder = WindowBuilder::new()
@@ -330,7 +372,7 @@ fn main() -> wry::Result<()> {
                         return;
                     }
                     Msg::Navigate(input) => {
-                        let url = normalize(&input);
+                        let url = normalize(&input, search);
                         // load_url ne réécrit pas les protocoles personnalisés sous Windows.
                         #[cfg(target_os = "windows")]
                         let url = match url.strip_prefix("plume://") {
@@ -413,5 +455,21 @@ mod tests {
         for u in ["plume://other", "https://newtab.com", "http://plume.newtab.evil.com/"] {
             assert!(!super::is_newtab(u), "{u}");
         }
+    }
+
+    #[test]
+    fn search_config() {
+        use super::search_engine;
+        assert_eq!(search_engine(""), "https://www.google.com/search?q=");
+        assert_eq!(search_engine("search = ecosia"), "https://www.ecosia.org/search?q=");
+        assert_eq!(search_engine("# commentaire\n  search=Brave  \n"), "https://search.brave.com/search?q=");
+        assert_eq!(search_engine("search = bing"), "https://www.google.com/search?q=");
+        assert_eq!(search_engine("search = startpage\nsearch = duckduckgo"), "https://duckduckgo.com/?q=");
+    }
+
+    #[test]
+    fn search_query_is_encoded() {
+        let q = super::normalize("c'est 100% & ça?", "https://duckduckgo.com/?q=");
+        assert_eq!(q, "https://duckduckgo.com/?q=c%27est%20100%25%20%26%20%C3%A7a%3F");
     }
 }
