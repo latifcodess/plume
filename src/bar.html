@@ -41,6 +41,7 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: opacity var(--ease);
   }
   .t.on .l { opacity: 1; }
+  .t.off .l { opacity: .35; } /* onglet déchargé : un cran plus atténué */
 
   .x {
     position: absolute; right: 5px; top: 6px; width: 16px; height: 16px;
@@ -133,8 +134,8 @@
 
   // Raccourcis (⌘T, ⌘W, ⌘L, ⌘1-9) : gérés par le menu natif côté Rust.
 
-  // render(urls, actif[, titres][, chargement]) : les deux derniers sont optionnels.
-  window.render = (list, active, titles = [], loading = []) => {
+  // render(urls, actif[, titres][, chargement][, déchargés]) : les trois derniers sont optionnels.
+  window.render = (list, active, titles = [], loading = [], unloaded = []) => {
     full = list[active] ?? '';
     root.classList.toggle('single', list.length < 2);
     while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));
@@ -143,6 +144,7 @@
       const label = titles[i] || host(list[i]) || 'Nouvel onglet';
       t.classList.toggle('on', i === active);
       t.classList.toggle('load', !!loading[i]);
+      t.classList.toggle('off', !!unloaded[i]);
       t.firstChild.textContent = label; // textContent : jamais de HTML venant des pages
       t.title = label;
     });

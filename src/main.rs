@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fmt::Write as _, path::PathBuf};
+use std::{
+    borrow::Cow,
+    fmt::Write as _,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
@@ -18,6 +23,10 @@ const BAR_H: f64 = 40.0;
 /// Page de nouvel onglet locale. Sous Windows, wry la sert en http://plume.newtab/
 /// (réécriture de with_url) : is_newtab() reconnaît les deux formes.
 const NEWTAB: &str = "plume://newtab";
+/// Délai par défaut avant déchargement d'un onglet inactif (minutes).
+const UNLOAD_AFTER_MIN: u64 = 5;
+/// Intervalle de vérification des onglets à décharger.
+const UNLOAD_CHECK: Duration = Duration::from_secs(30);
 
 enum Msg {
     Navigate(String),
@@ -36,16 +45,43 @@ enum Msg {
 
 struct Tab {
     id: u32,
-    view: WebView,
+    /// `None` = onglet déchargé : seuls l'URL et le titre sont gardés.
+    view: Option<WebView>,
     url: String,
     title: String,
     loading: bool,
+    /// Dernier instant où l'onglet était l'onglet actif.
+    last_active: Instant,
 }
 
 impl Tab {
     fn new(id: u32, view: WebView, url: &str) -> Self {
-        Tab { id, view, url: url.into(), title: String::new(), loading: true }
+        Tab {
+            id,
+            view: Some(view),
+            url: url.into(),
+            title: String::new(),
+            loading: true,
+            last_active: Instant::now(),
+        }
     }
+}
+
+/// Indices des onglets à décharger : chargés, pas actifs, et inactifs depuis au moins `after`.
+/// Chaque élément de `tabs` vaut (chargé, dernier instant actif).
+fn tabs_to_unload(
+    tabs: impl IntoIterator<Item = (bool, Instant)>,
+    active: usize,
+    now: Instant,
+    after: Duration,
+) -> Vec<usize> {
+    tabs.into_iter()
+        .enumerate()
+        .filter(|&(i, (loaded, last_active))| {
+            i != active && loaded && now.saturating_duration_since(last_active) >= after
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Fond de fenêtre, identique à `--bg` dans bar.html : pas de flash blanc.
@@ -72,15 +108,21 @@ fn config_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join(dir).join("config.txt"))
 }
 
+/// Valeurs des lignes `<key> = <valeur>` de config.txt, dans l'ordre du fichier.
+fn config_values<'a>(config: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    config
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(move |(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+}
+
 /// Lit une ligne `search = <moteur>` (la dernière valide l'emporte) ;
 /// Google si la ligne manque. Un moteur inconnu est signalé puis ignoré.
 fn search_engine(config: &str) -> &'static str {
     let mut engine = ENGINES[0].1;
-    for (key, value) in config.lines().filter_map(|l| l.split_once('=')) {
-        if key.trim() != "search" {
-            continue;
-        }
-        let value = value.trim().to_ascii_lowercase();
+    for value in config_values(config, "search") {
+        let value = value.to_ascii_lowercase();
         match ENGINES.iter().find(|(name, _)| *name == value) {
             Some((_, url)) => engine = url,
             None => {
@@ -93,6 +135,21 @@ fn search_engine(config: &str) -> &'static str {
         }
     }
     engine
+}
+
+/// Lit `unload_after = <minutes>` (la dernière valide l'emporte) ; 5 par défaut,
+/// 0 désactive le déchargement (`None`). Une valeur invalide est signalée puis ignorée.
+fn unload_after(config: &str) -> Option<Duration> {
+    let mut minutes = UNLOAD_AFTER_MIN;
+    for value in config_values(config, "unload_after") {
+        match value.parse::<u64>() {
+            Ok(m) => minutes = m,
+            Err(_) => eprintln!(
+                "plume: valeur « {value} » invalide pour unload_after dans config.txt, ignorée (nombre de minutes attendu, 0 = désactivé)"
+            ),
+        }
+    }
+    (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
 }
 
 fn is_newtab(url: &str) -> bool {
@@ -255,6 +312,38 @@ fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) ->
         .build_as_child(window)
 }
 
+fn hide(tab: &Tab) {
+    if let Some(view) = &tab.view {
+        let _ = view.set_visible(false);
+    }
+}
+
+/// Affiche un onglet, en recréant son webview s'il était déchargé.
+fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) {
+    if wake(tab, window, proxy)
+        && let Some(view) = &tab.view
+    {
+        let _ = view.set_visible(true);
+    }
+}
+
+/// Recrée le webview d'un onglet déchargé (il apparaît visible). `false` si la création échoue.
+fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>) -> bool {
+    if tab.view.is_none() {
+        match open_tab(window, proxy, tab.id, &tab.url) {
+            Ok(view) => {
+                tab.view = Some(view);
+                tab.loading = true;
+            }
+            Err(e) => {
+                eprintln!("plume: impossible de recharger l'onglet {} : {e}", tab.url);
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn render(bar: &WebView, tabs: &[Tab], active: usize) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
     // La barre n'affiche jamais plume://newtab : URL et titre vides → « Nouvel onglet ».
@@ -262,13 +351,14 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize) {
     let urls = join(&|t| page(t, &t.url));
     let titles = join(&|t| page(t, &t.title));
     let loading = join(&|t| t.loading.to_string());
-    let _ = bar.evaluate_script(&format!("render([{urls}], {active}, [{titles}], [{loading}])"));
+    let unloaded = join(&|t| t.view.is_none().to_string());
+    let _ = bar.evaluate_script(&format!("render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}])"));
 }
 
 fn main() -> wry::Result<()> {
-    let search = config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map_or(ENGINES[0].1, |c| search_engine(&c));
+    let config = config_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let search = search_engine(&config);
+    let unload = unload_after(&config);
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let builder = WindowBuilder::new()
@@ -327,10 +417,33 @@ fn main() -> wry::Result<()> {
     let mut active = 0;
     let mut next_id = 1;
     let mut fullscreen = false;
+    let mut next_check = Instant::now() + UNLOAD_CHECK;
     window.set_visible(true);
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        let now = Instant::now();
+        // L'onglet actif est rafraîchi à chaque événement : au moment où on le quitte,
+        // `last_active` vaut donc l'instant du changement.
+        tabs[active].last_active = now;
+        *control_flow = match unload {
+            Some(after) => {
+                // Déchargement : drop du webview, on ne garde que l'URL et le titre.
+                if now >= next_check {
+                    next_check = now + UNLOAD_CHECK;
+                    let idle = tabs.iter().map(|t| (t.view.is_some(), t.last_active));
+                    let unloaded = tabs_to_unload(idle, active, now, after);
+                    for &i in &unloaded {
+                        tabs[i].view = None;
+                        tabs[i].loading = false;
+                    }
+                    if !unloaded.is_empty() {
+                        render(&bar, &tabs, active);
+                    }
+                }
+                ControlFlow::WaitUntil(next_check)
+            }
+            None => ControlFlow::Wait,
+        };
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
             Event::NewEvents(StartCause::Init) => {
@@ -343,8 +456,8 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
                 let (w, h) = logical_size(&window);
                 let _ = bar.set_bounds(bar_rect(w));
-                for t in &tabs {
-                    let _ = t.view.set_bounds(content_rect(w, h));
+                for view in tabs.iter().filter_map(|t| t.view.as_ref()) {
+                    let _ = view.set_bounds(content_rect(w, h));
                 }
                 // Plein écran : les feux tricolores disparaissent, la barre récupère leur place.
                 let fs = window.fullscreen().is_some();
@@ -379,12 +492,14 @@ fn main() -> wry::Result<()> {
                             Some(rest) => format!("http://plume.{rest}"),
                             None => url,
                         };
-                        let _ = tabs[active].view.load_url(&url);
+                        if let Some(view) = &tabs[active].view {
+                            let _ = view.load_url(&url);
+                        }
                         tabs[active].url = url;
                     }
                     Msg::NewTab => {
                         if let Ok(view) = open_tab(&window, &proxy, next_id, NEWTAB) {
-                            let _ = tabs[active].view.set_visible(false);
+                            hide(&tabs[active]);
                             tabs.push(Tab::new(next_id, view, NEWTAB));
                             active = tabs.len() - 1;
                             next_id += 1;
@@ -393,7 +508,7 @@ fn main() -> wry::Result<()> {
                     Msg::CloseTab if tabs.len() > 1 => {
                         tabs.remove(active); // drop = webview détruit, RAM libérée
                         active = active.min(tabs.len() - 1);
-                        let _ = tabs[active].view.set_visible(true);
+                        show(&mut tabs[active], &window, &proxy);
                     }
                     Msg::CloseAt(i) if i < tabs.len() && tabs.len() > 1 => {
                         tabs.remove(i);
@@ -401,13 +516,17 @@ fn main() -> wry::Result<()> {
                             active -= 1; // même onglet actif, décalé d'un cran
                         } else if i == active {
                             active = active.min(tabs.len() - 1);
-                            let _ = tabs[active].view.set_visible(true);
+                            show(&mut tabs[active], &window, &proxy);
                         }
                     }
-                    Msg::Switch(i) if i < tabs.len() => {
-                        let _ = tabs[active].view.set_visible(false);
-                        active = i;
-                        let _ = tabs[active].view.set_visible(true);
+                    Msg::Switch(i) if i < tabs.len() && i != active => {
+                        // Un onglet déchargé est recréé ; si ça échoue, on reste où on est.
+                        if wake(&mut tabs[i], &window, &proxy) {
+                            hide(&tabs[active]);
+                            active = i;
+                            tabs[active].last_active = now;
+                            show(&mut tabs[active], &window, &proxy);
+                        }
                     }
                     Msg::Started(id, url) => {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
@@ -471,5 +590,36 @@ mod tests {
     fn search_query_is_encoded() {
         let q = super::normalize("c'est 100% & ça?", "https://duckduckgo.com/?q=");
         assert_eq!(q, "https://duckduckgo.com/?q=c%27est%20100%25%20%26%20%C3%A7a%3F");
+    }
+
+    #[test]
+    fn unload_selection() {
+        use super::tabs_to_unload;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let min = |m: u64| now - Duration::from_secs(m * 60);
+        let after = Duration::from_secs(5 * 60);
+        let tabs = [
+            (true, min(10)),  // 0 : inactif depuis 10 min → déchargé
+            (true, min(10)),  // 1 : actif → jamais déchargé
+            (true, min(4)),   // 2 : inactif depuis 4 min → gardé
+            (false, min(60)), // 3 : déjà déchargé → ignoré
+            (true, min(5)),   // 4 : pile 5 min → déchargé
+        ];
+        assert_eq!(tabs_to_unload(tabs, 1, now, after), vec![0, 4]);
+        assert!(tabs_to_unload([(true, min(60))], 0, now, after).is_empty());
+        // Horloge qui recule : pas de panique, rien à décharger.
+        assert!(tabs_to_unload([(true, now + after)], 1, now, after).is_empty());
+    }
+
+    #[test]
+    fn unload_config() {
+        use super::unload_after;
+        use std::time::Duration;
+        assert_eq!(unload_after(""), Some(Duration::from_secs(300)));
+        assert_eq!(unload_after("unload_after = 12"), Some(Duration::from_secs(720)));
+        assert_eq!(unload_after("unload_after=0"), None);
+        assert_eq!(unload_after("unload_after = bientôt"), Some(Duration::from_secs(300)));
+        assert_eq!(unload_after("search = ecosia\nunload_after = 1\nunload_after = -3"), Some(Duration::from_secs(60)));
     }
 }
