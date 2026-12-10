@@ -1,10 +1,11 @@
 //! Bloqueur de pubs et de traqueurs natif.
 //!
-//! macOS : liste WKContentRuleList (EasyList + EasyPrivacy convertis, voir
-//! scripts/update-adblock.py), compilée une seule fois puis gardée en cache par
-//! WKContentRuleListStore. Ailleurs : tout compile, mais rien n'est bloqué.
+//! macOS : listes WKContentRuleList (EasyList, EasyPrivacy et Liste FR convertis par
+//! scripts/update-adblock.py : réseau et cosmétique, 150 000 règles max. chacune),
+//! compilées une seule fois puis gardées en cache par WKContentRuleListStore.
+//! Ailleurs : tout compile, mais rien n'est bloqué.
 //!
-//! Exceptions par site : la liste est retirée du WKUserContentController de
+//! Exceptions par site : toutes les listes sont retirées du WKUserContentController de
 //! l'onglet au début de chaque navigation vers un site en exception, et remise
 //! sinon. Le changement se fait de façon synchrone dans le handler de début de
 //! chargement, avant que les sous-ressources de la page ne partent.
@@ -88,8 +89,9 @@ pub struct Blocker {
     /// `adblock = on` et plateforme prise en charge (macOS).
     enabled: bool,
     allow: RefCell<Allowlist>,
+    /// Listes prêtes (réseau, cosmétique…), ajoutées au fur et à mesure.
     #[cfg(target_os = "macos")]
-    list: RefCell<Option<objc2::rc::Retained<objc2_web_kit::WKContentRuleList>>>,
+    lists: RefCell<Vec<objc2::rc::Retained<objc2_web_kit::WKContentRuleList>>>,
 }
 
 impl Blocker {
@@ -98,7 +100,7 @@ impl Blocker {
             enabled: enabled && cfg!(target_os = "macos"),
             allow: RefCell::new(allow),
             #[cfg(target_os = "macos")]
-            list: RefCell::new(None),
+            lists: RefCell::new(Vec::new()),
         })
     }
 
@@ -167,13 +169,16 @@ mod platform {
     use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
     use wry::WebViewExtMacOS;
 
-    /// src/adblock-rules.json compressé (DEFLATE) par build.rs.
-    const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adblock-rules.json.deflate"));
+    /// src/adblock/*.json compressés (DEFLATE) par build.rs : (identifiant, données).
+    mod embedded {
+        include!(concat!(env!("OUT_DIR"), "/adblock_lists.rs"));
+    }
     const ID_PREFIX: &str = "plume-adblock-";
 
     impl Blocker {
-        /// Charge la liste depuis le cache WebKit, ou la compile (quelques secondes, une
-        /// seule fois par version de la liste). `on_ready` est appelé sur le thread principal.
+        /// Charge chaque liste depuis le cache WebKit, ou la compile (quelques secondes, une
+        /// seule fois par version). `on_ready` est appelé, sur le thread principal, à chaque
+        /// liste prête.
         pub fn start(self: &Rc<Self>, on_ready: impl Fn() + 'static) {
             if !self.enabled {
                 return;
@@ -186,46 +191,52 @@ mod platform {
                 eprintln!("plume: bloqueur indisponible (magasin de règles WebKit)");
                 return;
             };
-            let id = format!("{ID_PREFIX}{}", env!("PLUME_ADBLOCK_HASH"));
-            let ns_id = NSString::from_str(&id);
+            let ids: Vec<String> = embedded::LISTS.iter().map(|(name, _)| format!("{ID_PREFIX}{name}")).collect();
+            remove_old_lists(&store, ids.clone());
+            let on_ready: Rc<dyn Fn()> = Rc::new(on_ready);
+            for (&(_, data), id) in embedded::LISTS.iter().zip(ids) {
+                self.load(&store, id, data, on_ready.clone());
+            }
+        }
+
+        fn load(self: &Rc<Self>, store: &Retained<WKContentRuleListStore>, id: String, data: &'static [u8], on_ready: Rc<dyn Fn()>) {
+            // « plume-adblock-network-<empreinte> » → « network », pour les messages.
+            let label = id.trim_start_matches(ID_PREFIX).rsplit_once('-').map_or(id.clone(), |(n, _)| n.to_owned());
             let ready: Rc<dyn Fn(Retained<WKContentRuleList>)> = {
-                let (this, store) = (self.clone(), store.clone());
+                let this = self.clone();
                 Rc::new(move |list| {
-                    *this.list.borrow_mut() = Some(list);
+                    this.lists.borrow_mut().push(list);
                     on_ready();
-                    remove_old_lists(&store, &id);
                 })
             };
-
-            let compile_store = store.clone();
+            let (compile_store, ns_id) = (store.clone(), NSString::from_str(&id));
             let lookup = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
                 if let Some(list) = unsafe { Retained::retain(list) } {
-                    eprintln!("plume: bloqueur prêt (cache)");
+                    eprintln!("plume: liste de blocage {label} prête (cache)");
                     return ready(list);
                 }
-                let ready = ready.clone();
-                let start = std::time::Instant::now();
+                // Décompression seulement ici, quand le cache est absent ou obsolète.
+                let Some(json) = miniz_oxide::inflate::decompress_to_vec(data)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                else {
+                    eprintln!("plume: liste de blocage {label} illisible");
+                    return;
+                };
+                let (ready, label, start) = (ready.clone(), label.clone(), std::time::Instant::now());
                 let compiled = RcBlock::new(move |list: *mut WKContentRuleList, err: *mut NSError| {
                     match unsafe { Retained::retain(list) } {
                         Some(list) => {
-                            eprintln!("plume: bloqueur compilé en {:.1} s", start.elapsed().as_secs_f32());
+                            eprintln!("plume: liste de blocage {label} compilée en {:.1} s", start.elapsed().as_secs_f32());
                             ready(list)
                         }
                         None => eprintln!(
-                            "plume: échec de compilation de la liste de blocage : {}",
+                            "plume: échec de compilation de la liste de blocage {label} : {}",
                             unsafe { err.as_ref() }.map_or("erreur inconnue".into(), |e| e.localizedDescription().to_string())
                         ),
                     }
                 });
-                // Décompression seulement ici, quand le cache est absent ou obsolète.
-                let Some(json) = miniz_oxide::inflate::decompress_to_vec(RULES)
-                    .ok()
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                else {
-                    eprintln!("plume: liste de blocage embarquée illisible");
-                    return;
-                };
-                let id = NSString::from_str(&format!("{ID_PREFIX}{}", env!("PLUME_ADBLOCK_HASH")));
+                let id = NSString::from_str(&id);
                 unsafe {
                     compile_store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
                         Some(&id),
@@ -237,19 +248,20 @@ mod platform {
             unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&ns_id), Some(&lookup)) };
         }
 
-        /// Met la liste sur le WebView selon le site affiché (après « prêt » ou une bascule).
+        /// Met les listes sur le WebView selon le site affiché (après « prêt » ou une bascule).
         pub fn apply(&self, view: &WebView, url: &str) {
             self.apply_to(&view.manager(), url);
         }
 
         fn apply_to(&self, ctl: &WKUserContentController, url: &str) {
-            let list = self.list.borrow();
-            let Some(list) = list.as_ref() else { return };
-            unsafe {
-                // Retirer puis remettre : jamais de doublon, et sans effet si absente.
-                ctl.removeContentRuleList(list);
-                if self.should_block(url) {
-                    ctl.addContentRuleList(list);
+            let block = self.should_block(url);
+            for list in self.lists.borrow().iter() {
+                unsafe {
+                    // Retirer puis remettre : jamais de doublon, et sans effet si absente.
+                    ctl.removeContentRuleList(list);
+                    if block {
+                        ctl.addContentRuleList(list);
+                    }
                 }
             }
         }
@@ -268,14 +280,14 @@ mod platform {
         }
     }
 
-    /// Supprime du cache les versions précédentes de la liste.
-    fn remove_old_lists(store: &Retained<WKContentRuleListStore>, current: &str) {
-        let (owner, current) = (store.clone(), current.to_owned());
+    /// Supprime du cache les listes qui ne sont plus embarquées (anciennes versions).
+    fn remove_old_lists(store: &Retained<WKContentRuleListStore>, current: Vec<String>) {
+        let owner = store.clone();
         let cleanup = RcBlock::new(move |ids: *mut NSArray<NSString>| {
             let Some(ids) = (unsafe { ids.as_ref() }) else { return };
             for id in ids.iter() {
                 let name = id.to_string();
-                if name.starts_with(ID_PREFIX) && name != current {
+                if name.starts_with(ID_PREFIX) && !current.contains(&name) {
                     let done = RcBlock::new(|_: *mut NSError| {});
                     unsafe { owner.removeContentRuleListForIdentifier_completionHandler(Some(&id), Some(&done)) };
                 }

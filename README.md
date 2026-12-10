@@ -22,32 +22,44 @@ Fichier `config.txt`, une option par ligne (`clé = valeur`, lignes `#` ignorée
 Plume utilise les *content blockers* natifs de WebKit (`WKContentRuleList`) : aucun
 script n'est injecté dans les pages. Sur Windows et Linux, rien n'est bloqué pour l'instant.
 
-- **Règles** : `src/adblock-rules.json`, compressé (DEFLATE) par `build.rs` et embarqué dans le
-  binaire (~1 Mo au lieu de ~13 Mo). La liste est décompressée puis compilée par
-  WebKit au premier lancement (quelques secondes), puis gardée en cache dans
-  `~/Library/Application Support/Plume/ContentRuleLists`. Elle n'est recompilée que si le
-  fichier change (empreinte calculée par `build.rs`).
+- **Règles** : `src/adblock/*.json`, une liste par fichier (`network.json` pour le blocage
+  des requêtes, `cosmetic.json` pour le masquage des emplacements de pub), chacune sous la
+  limite WebKit de 150 000 règles. `build.rs` les compresse (DEFLATE) avant de les embarquer
+  dans le binaire. Au premier lancement, elles sont décompressées puis compilées par WebKit
+  (quelques secondes), puis gardées en cache dans
+  `~/Library/Application Support/Plume/ContentRuleLists`. Chaque liste a sa propre empreinte
+  et n'est recompilée que si son fichier change.
 - **Exceptions par site** : menu Fichier › « Désactiver le bloqueur sur ce site » (⇧⌘B).
   Les domaines sont enregistrés dans `allowlist.txt`, à côté de `config.txt` (un domaine
   par ligne, lignes `#` ignorées). `example.com` couvre aussi ses sous-domaines.
 
 ### Source et licence des règles
 
-Les règles sont converties depuis [EasyList](https://easylist.to/easylist/easylist.txt) et
-[EasyPrivacy](https://easylist.to/easylist/easyprivacy.txt), © les auteurs d'EasyList,
-publiées sous double licence GPLv3 (ou ultérieure) et Creative Commons
-Attribution-ShareAlike 3.0 (ou ultérieure) : <https://easylist.to/pages/licence.html>.
-`src/adblock-rules.json` est une adaptation de ces listes et reste soumis à ces licences.
+Les règles sont converties depuis :
 
-Seuls les filtres réseau sont convertis. Le masquage d'éléments (`##`) et les filtres
-sans équivalent WebKit (`$redirect`, `$csp`, `$popup`, expressions `/regex/`…) sont ignorés.
+- [EasyList](https://easylist.to/easylist/easylist.txt) et
+  [EasyPrivacy](https://easylist.to/easylist/easyprivacy.txt), © les auteurs d'EasyList,
+  sous double licence GPLv3 (ou ultérieure) et Creative Commons Attribution-ShareAlike 3.0
+  (ou ultérieure) : <https://easylist.to/pages/licence.html> ;
+- [Liste FR](https://easylist-downloads.adblockplus.org/liste_fr.txt), liste complémentaire
+  francophone d'EasyList (<https://github.com/easylist/listefr>), © ses auteurs, sous licence
+  Creative Commons Attribution-ShareAlike 3.0 : <https://creativecommons.org/licenses/by-sa/3.0/>.
+
+Les fichiers `src/adblock/*.json` sont une adaptation de ces listes et restent soumis à ces
+licences.
+
+Sont convertis les filtres réseau et le masquage d'éléments (`##`, `domaine##sélecteur`, avec
+les exceptions `#@#` quand WebKit peut les exprimer). Sont ignorés : la syntaxe étendue
+(`:-abp-has`, `:has-text`, `#?#`, `#$#`, `##+js`…) et les filtres sans équivalent WebKit
+(`$redirect`, `$csp`, `$popup`, expressions `/regex/`…).
 
 ### Mettre à jour la liste
 
 ```sh
-python3 scripts/update-adblock.py        # télécharge EasyList + EasyPrivacy et régénère le JSON
-swift scripts/check-adblock.swift        # vérifie que WebKit compile la liste (macOS)
+python3 scripts/update-adblock.py        # télécharge les listes et régénère src/adblock/*.json
+swift scripts/check-adblock.swift        # vérifie que WebKit compile chaque liste (macOS)
 cargo build --release
 ```
 
-Le script refuse d'écrire une liste de plus de 150 000 règles (limite de WebKit par liste).
+Au-delà de 150 000 règles (limite de WebKit par liste), le script découpe les règles réseau en
+plusieurs fichiers (`network-2.json`…), en répétant les exceptions dans chacun.
