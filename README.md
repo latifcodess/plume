@@ -22,7 +22,8 @@ Fichier `config.txt`, une option par ligne (`clé = valeur`, lignes `#` ignorée
 Plume utilise les *content blockers* natifs de WebKit (`WKContentRuleList`) : aucun
 script n'est injecté dans les pages. Sur Windows et Linux, rien n'est bloqué pour l'instant.
 
-- **Règles** : `src/adblock-rules.json`, embarqué dans le binaire. La liste est compilée par
+- **Règles** : `src/adblock-rules.json`, compressé (DEFLATE) par `build.rs` et embarqué dans le
+  binaire (~1 Mo au lieu de ~13 Mo). La liste est décompressée puis compilée par
   WebKit au premier lancement (quelques secondes), puis gardée en cache dans
   `~/Library/Application Support/Plume/ContentRuleLists`. Elle n'est recompilée que si le
   fichier change (empreinte calculée par `build.rs`).

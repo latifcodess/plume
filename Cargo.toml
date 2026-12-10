@@ -14,9 +14,15 @@ wry = "0.58.2"
 # aucune crate nouvelle, seulement quelques features en plus.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# Décompression de la liste de blocage (déjà tirée par muda → png).
+miniz_oxide = "0.8"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController"] }
+
+[build-dependencies]
+# Compression de la liste de blocage dans build.rs (même crate que ci-dessus).
+miniz_oxide = "0.8"
 
 [profile.release]
 lto = true

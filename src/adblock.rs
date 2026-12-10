@@ -166,7 +166,8 @@ mod platform {
     use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
     use wry::WebViewExtMacOS;
 
-    const RULES: &str = include_str!("adblock-rules.json");
+    /// src/adblock-rules.json compressé (DEFLATE) par build.rs.
+    const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adblock-rules.json.deflate"));
     const ID_PREFIX: &str = "plume-adblock-";
 
     impl Blocker {
@@ -215,11 +216,19 @@ mod platform {
                         ),
                     }
                 });
+                // Décompression seulement ici, quand le cache est absent ou obsolète.
+                let Some(json) = miniz_oxide::inflate::decompress_to_vec(RULES)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                else {
+                    eprintln!("plume: liste de blocage embarquée illisible");
+                    return;
+                };
                 let id = NSString::from_str(&format!("{ID_PREFIX}{}", env!("PLUME_ADBLOCK_HASH")));
                 unsafe {
                     compile_store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
                         Some(&id),
-                        Some(&NSString::from_str(RULES)),
+                        Some(&NSString::from_str(&json)),
                         Some(&compiled),
                     )
                 };
