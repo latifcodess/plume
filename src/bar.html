@@ -1,40 +1,150 @@
 <!doctype html>
 <html><head><meta charset="utf-8">
 <style>
-  :root { color-scheme: light dark; }
-  * { margin: 0; box-sizing: border-box; font: 13px -apple-system, system-ui, sans-serif; }
-  body { height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 8px;
-         background: Canvas; border-bottom: 1px solid #8884; overflow: hidden; }
-  #tabs { display: flex; gap: 4px; }
-  .t { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; opacity: .5; }
-  .t.on { opacity: 1; background: #8883; }
-  input { flex: 1; height: 26px; padding: 0 10px; border: 0; border-radius: 7px;
-          background: #8882; color: CanvasText; outline: none; }
+  :root {
+    color-scheme: light dark;
+    /* --bg doit rester identique à bg_color() dans main.rs */
+    --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
+    --hover: rgb(0 0 0 / .05); --on: #fff; --line: rgb(0 0 0 / .08);
+    --field: rgb(0 0 0 / .05); --field-on: #fff; --accent: #0a84ff;
+    --ease: 150ms ease;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
+      --hover: rgb(255 255 255 / .06); --on: rgb(255 255 255 / .11); --line: rgb(255 255 255 / .08);
+      --field: rgb(255 255 255 / .07); --field-on: rgb(255 255 255 / .12);
+    }
+  }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { height: 40px; overflow: hidden; }
+  body {
+    display: flex; align-items: center; gap: 6px; padding: 0 10px;
+    background: var(--bg); color: var(--fg); border-bottom: 1px solid var(--line);
+    font: 12px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none; cursor: default;
+  }
+  html.mac body { padding-left: 80px; } /* place des feux tricolores */
+
+  #tabs { display: flex; gap: 2px; flex: 1 1 0; min-width: 0; overflow: hidden; }
+  .t {
+    flex: 0 1 180px; min-width: 40px; height: 28px; padding: 0 5px 0 10px;
+    display: flex; align-items: center; gap: 4px; border-radius: 8px;
+    color: var(--muted); transition: background var(--ease), color var(--ease), box-shadow var(--ease);
+  }
+  .t:hover { background: var(--hover); color: var(--fg); }
+  .t.on { background: var(--on); color: var(--fg); box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgb(0 0 0 / .06); }
+  .l { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .x {
+    flex: none; width: 16px; height: 16px; display: grid; place-items: center;
+    border-radius: 4px; opacity: 0; transition: opacity var(--ease), background var(--ease);
+  }
+  .t:hover .x { opacity: .6; }
+  .x:hover { opacity: 1 !important; background: var(--hover); }
+  html.single .x { display: none; }
+
+  button {
+    flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; display: grid; place-items: center;
+    background: none; color: var(--muted); transition: background var(--ease), color var(--ease);
+  }
+  button:hover { background: var(--hover); color: var(--fg); }
+  svg { stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; fill: none; }
+
+  #field { position: relative; flex: 0 1 460px; min-width: 140px; height: 28px; }
+  input {
+    width: 100%; height: 100%; padding: 0 12px; border: 0; border-radius: 8px; outline: none;
+    background: var(--field); color: var(--fg); font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    text-align: center; text-overflow: ellipsis; cursor: text;
+    transition: background var(--ease), box-shadow var(--ease);
+  }
+  input:hover { background: var(--field-on); }
+  input:focus { text-align: left; background: var(--field-on); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .08); }
+  input::placeholder { color: var(--muted); }
+
+  /* Indicateur de chargement : fine ligne indéterminée sous le champ */
+  #prog {
+    position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; border-radius: 1px;
+    overflow: hidden; opacity: 0; transition: opacity var(--ease); pointer-events: none;
+  }
+  #prog::before {
+    content: ""; display: block; width: 30%; height: 100%; border-radius: 1px; background: var(--accent);
+    animation: slide 1.1s ease-in-out infinite; animation-play-state: paused;
+  }
+  html.loading #prog { opacity: .8; }
+  html.loading #prog::before { animation-play-state: running; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) {
+    #prog::before { width: 100%; animation: none; opacity: .5; }
+  }
 </style></head>
 <body>
   <div id="tabs"></div>
-  <input id="url" spellcheck="false" placeholder="Rechercher ou saisir une adresse">
+  <button id="new" title="Nouvel onglet (⌘T)"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
+  <div id="field">
+    <input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse">
+    <div id="prog"></div>
+  </div>
+  <template id="tpl"><div class="t"><span class="l"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
 <script>
-  const url = document.getElementById('url'), tabs = document.getElementById('tabs');
+  const $ = id => document.getElementById(id), root = document.documentElement;
+  const url = $('url'), tabs = $('tabs'), tpl = $('tpl').content.firstElementChild;
   const send = m => window.ipc.postMessage(m);
+  if (/Mac/.test(navigator.userAgent)) root.classList.add('mac');
 
+  let full = '', fresh = false; // URL complète de l'onglet actif
+  const host = u => {
+    try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.hostname.replace(/^www\./, '') : u; }
+    catch { return u; }
+  };
+
+  // Domaine seul au repos, URL complète au focus.
+  url.addEventListener('focus', () => { url.value = full; url.select(); fresh = true; });
+  url.addEventListener('mouseup', e => { if (fresh) e.preventDefault(); fresh = false; });
+  url.addEventListener('blur', () => { url.value = host(full); });
   url.addEventListener('keydown', e => {
     if (e.key === 'Enter') { send('go:' + url.value); url.blur(); }
+    if (e.key === 'Escape') { url.value = full; url.blur(); }
   });
-  url.addEventListener('focus', () => url.select());
+
+  const index = el => [...tabs.children].indexOf(el.closest('.t'));
+  tabs.addEventListener('mousedown', e => {
+    if (e.button === 0 && !e.target.closest('.x')) send('tab:' + index(e.target));
+  });
+  tabs.addEventListener('click', e => {
+    if (e.target.closest('.x')) { send('tab:' + index(e.target)); send('close'); }
+  });
+  tabs.addEventListener('auxclick', e => {
+    if (e.button === 1 && e.target.closest('.t')) { send('tab:' + index(e.target)); send('close'); }
+  });
+  $('new').addEventListener('click', () => send('new'));
+
+  // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
+  document.addEventListener('mousedown', e => {
+    if (e.button !== 0 || e.target.closest('input, button, .t')) return;
+    send(e.detail === 2 ? 'zoom' : 'drag');
+  });
 
   document.addEventListener('keydown', e => {
     if (!(e.metaKey || e.ctrlKey)) return;
     if (e.key === 't') { e.preventDefault(); send('new'); }
     if (e.key === 'w') { e.preventDefault(); send('close'); }
+    if (e.key === 'l') { e.preventDefault(); url.focus(); }
     if (e.key >= '1' && e.key <= '9') { e.preventDefault(); send('tab:' + (e.key - 1)); }
   });
 
-  window.render = (list, active) => {
-    tabs.innerHTML = list.map((_, i) =>
-      `<div class="t${i === active ? ' on' : ''}" onclick="send('tab:${i}')">${i + 1}</div>`).join('');
-    if (document.activeElement !== url) url.value = list[active];
+  // render(urls, actif[, titres][, chargement]) : les deux derniers sont optionnels.
+  window.render = (list, active, titles = [], loading = []) => {
+    full = list[active] ?? '';
+    root.classList.toggle('single', list.length < 2);
+    root.classList.toggle('loading', !!loading[active]);
+    while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));
+    while (tabs.children.length > list.length) tabs.lastChild.remove();
+    [...tabs.children].forEach((t, i) => {
+      const label = titles[i] || host(list[i]) || 'Nouvel onglet';
+      t.classList.toggle('on', i === active);
+      t.firstChild.textContent = label; // textContent : jamais de HTML venant des pages
+      t.title = label;
+    });
+    if (document.activeElement !== url) url.value = host(full);
   };
 </script></body></html>
-
-@

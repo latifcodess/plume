@@ -1,7 +1,11 @@
+use std::fmt::Write as _;
+
+#[cfg(target_os = "macos")]
+use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Window, WindowBuilder},
+    window::{Theme, Window, WindowBuilder},
 };
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
@@ -16,13 +20,33 @@ enum Msg {
     NewTab,
     CloseTab,
     Switch(usize),
+    Started(u32, String),
     Loaded(u32, String),
+    Title(u32, String),
+    Drag,
+    Zoom,
 }
 
 struct Tab {
     id: u32,
     view: WebView,
     url: String,
+    title: String,
+    loading: bool,
+}
+
+impl Tab {
+    fn new(id: u32, view: WebView, url: &str) -> Self {
+        Tab { id, view, url: url.into(), title: String::new(), loading: true }
+    }
+}
+
+/// Fond de fenêtre, identique à `--bg` dans bar.html : pas de flash blanc.
+fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
+    match theme {
+        Theme::Dark => (30, 30, 32, 255),
+        _ => (240, 240, 242, 255),
+    }
 }
 
 fn bar_rect(w: f64) -> Rect {
@@ -55,39 +79,75 @@ fn normalize(input: &str) -> String {
     }
 }
 
+/// Littéral de chaîne JS sûr : les titres viennent des pages, donc non fiables.
+fn js_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c < ' ' || c == '\u{2028}' || c == '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) -> wry::Result<WebView> {
     let (w, h) = logical_size(window);
-    let p = proxy.clone();
+    let (p, pt) = (proxy.clone(), proxy.clone());
     WebViewBuilder::new()
         .with_url(url)
         .with_bounds(content_rect(w, h))
         .with_on_page_load_handler(move |ev, url| {
-            if let PageLoadEvent::Finished = ev {
-                let _ = p.send_event(Msg::Loaded(id, url));
-            }
+            let _ = p.send_event(match ev {
+                PageLoadEvent::Started => Msg::Started(id, url),
+                PageLoadEvent::Finished => Msg::Loaded(id, url),
+            });
+        })
+        .with_document_title_changed_handler(move |title| {
+            let _ = pt.send_event(Msg::Title(id, title));
         })
         .build_as_child(window)
 }
 
 fn render(bar: &WebView, tabs: &[Tab], active: usize) {
-    let urls: Vec<String> = tabs.iter().map(|t| format!("{:?}", t.url)).collect();
-    let _ = bar.evaluate_script(&format!("render([{}], {active})", urls.join(",")));
+    let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
+    let urls = join(&|t| js_str(&t.url));
+    let titles = join(&|t| js_str(&t.title));
+    let loading = join(&|t| t.loading.to_string());
+    let _ = bar.evaluate_script(&format!("render([{urls}], {active}, [{titles}], [{loading}])"));
 }
 
 fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title("Plume")
         .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
-        .build(&event_loop)
-        .expect("window");
+        .with_visible(false);
+    // Barre de titre transparente : les feux tricolores se posent dans la barre Plume,
+    // centrés verticalement dans ses 40 px (bar.html réserve la place à gauche).
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .with_titlebar_transparent(true)
+        .with_fullsize_content_view(true)
+        .with_title_hidden(true)
+        .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14.0, 18.0));
+    let window = builder.build(&event_loop).expect("window");
+    window.set_background_color(Some(bg_color(window.theme())));
 
     let (w, _) = logical_size(&window);
     let p = proxy.clone();
     let bar = WebViewBuilder::new()
         .with_html(include_str!("bar.html"))
         .with_bounds(bar_rect(w))
+        .with_transparent(true) // laisse voir le fond de fenêtre avant le premier rendu
+        .with_accept_first_mouse(true) // déplacer/cliquer même quand la fenêtre est inactive
         .with_ipc_handler(move |req| {
             let body = req.body();
             let msg = match body.split_once(':') {
@@ -98,15 +158,18 @@ fn main() -> wry::Result<()> {
                 },
                 _ if body == "new" => Msg::NewTab,
                 _ if body == "close" => Msg::CloseTab,
+                _ if body == "drag" => Msg::Drag,
+                _ if body == "zoom" => Msg::Zoom,
                 _ => return,
             };
             let _ = p.send_event(msg);
         })
         .build_as_child(&window)?;
 
-    let mut tabs = vec![Tab { id: 0, view: open_tab(&window, &proxy, 0, HOME)?, url: HOME.into() }];
+    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, HOME)?, HOME)];
     let mut active = 0;
     let mut next_id = 1;
+    window.set_visible(true);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -121,8 +184,19 @@ fn main() -> wry::Result<()> {
                     let _ = t.view.set_bounds(content_rect(w, h));
                 }
             }
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => {
+                window.set_background_color(Some(bg_color(theme)));
+            }
             Event::UserEvent(msg) => {
                 match msg {
+                    Msg::Drag => {
+                        let _ = window.drag_window();
+                        return;
+                    }
+                    Msg::Zoom => {
+                        window.set_maximized(!window.is_maximized());
+                        return;
+                    }
                     Msg::Navigate(input) => {
                         let url = normalize(&input);
                         let _ = tabs[active].view.load_url(&url);
@@ -131,7 +205,7 @@ fn main() -> wry::Result<()> {
                     Msg::NewTab => {
                         if let Ok(view) = open_tab(&window, &proxy, next_id, HOME) {
                             let _ = tabs[active].view.set_visible(false);
-                            tabs.push(Tab { id: next_id, view, url: HOME.into() });
+                            tabs.push(Tab::new(next_id, view, HOME));
                             active = tabs.len() - 1;
                             next_id += 1;
                         }
@@ -146,9 +220,21 @@ fn main() -> wry::Result<()> {
                         active = i;
                         let _ = tabs[active].view.set_visible(true);
                     }
+                    Msg::Started(id, url) => {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
+                            t.url = url;
+                            t.loading = true;
+                        }
+                    }
                     Msg::Loaded(id, url) => {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
                             t.url = url;
+                            t.loading = false;
+                        }
+                    }
+                    Msg::Title(id, title) => {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
+                            t.title = title;
                         }
                     }
                     _ => {}
