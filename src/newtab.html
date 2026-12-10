@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Nouvel onglet</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { height: 100%; margin: 0; }
+  /* Même fond que la barre (--bg dans bar.html, bg_color() dans main.rs) */
+  body {
+    display: grid; place-items: center; background: rgb(240 240 242); color: rgb(0 0 0 / .14);
+    font: 500 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: .25em;
+    -webkit-user-select: none; user-select: none; cursor: default;
+  }
+  @media (prefers-color-scheme: dark) { body { background: rgb(30 30 32); color: rgb(255 255 255 / .14); } }
+</style></head>
+<body>Plume</body></html>

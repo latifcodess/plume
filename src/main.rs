@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "macos")]
@@ -10,11 +10,14 @@ use tao::{
 };
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
+    http::{header::CONTENT_TYPE, Response},
     PageLoadEvent, Rect, WebView, WebViewBuilder,
 };
 
 const BAR_H: f64 = 40.0;
-const HOME: &str = "https://duckduckgo.com";
+/// Page de nouvel onglet locale. Sous Windows, wry la sert en http://plume.newtab/
+/// (réécriture de with_url) : is_newtab() reconnaît les deux formes.
+const NEWTAB: &str = "plume://newtab";
 
 enum Msg {
     Navigate(String),
@@ -51,6 +54,14 @@ fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
         Theme::Dark => (30, 30, 32, 255),
         _ => (240, 240, 242, 255),
     }
+}
+
+fn is_newtab(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("plume://")
+        .or_else(|| url.strip_prefix("http://plume."))
+        .or_else(|| url.strip_prefix("https://plume."));
+    rest.is_some_and(|r| r.trim_end_matches('/') == "newtab")
 }
 
 fn bar_rect(w: f64) -> Rect {
@@ -180,6 +191,17 @@ fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) ->
     let (w, h) = logical_size(window);
     let (p, pt) = (proxy.clone(), proxy.clone());
     WebViewBuilder::new()
+        .with_custom_protocol("plume".into(), |_, req| {
+            let (status, body) = match is_newtab(&req.uri().to_string()) {
+                true => (200, include_str!("newtab.html")),
+                false => (404, ""),
+            };
+            Response::builder()
+                .status(status)
+                .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                .body(Cow::Borrowed(body.as_bytes()))
+                .expect("réponse plume://")
+        })
         .with_url(url)
         .with_bounds(content_rect(w, h))
         .with_on_page_load_handler(move |ev, url| {
@@ -196,8 +218,10 @@ fn open_tab(window: &Window, proxy: &EventLoopProxy<Msg>, id: u32, url: &str) ->
 
 fn render(bar: &WebView, tabs: &[Tab], active: usize) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
-    let urls = join(&|t| js_str(&t.url));
-    let titles = join(&|t| js_str(&t.title));
+    // La barre n'affiche jamais plume://newtab : URL et titre vides → « Nouvel onglet ».
+    let page = |t: &Tab, s: &str| js_str(if is_newtab(&t.url) { "" } else { s });
+    let urls = join(&|t| page(t, &t.url));
+    let titles = join(&|t| page(t, &t.title));
     let loading = join(&|t| t.loading.to_string());
     let _ = bar.evaluate_script(&format!("render([{urls}], {active}, [{titles}], [{loading}])"));
 }
@@ -257,7 +281,7 @@ fn main() -> wry::Result<()> {
         }
     })));
 
-    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, HOME)?, HOME)];
+    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, NEWTAB)?, NEWTAB)];
     let mut active = 0;
     let mut next_id = 1;
     let mut fullscreen = false;
@@ -307,13 +331,19 @@ fn main() -> wry::Result<()> {
                     }
                     Msg::Navigate(input) => {
                         let url = normalize(&input);
+                        // load_url ne réécrit pas les protocoles personnalisés sous Windows.
+                        #[cfg(target_os = "windows")]
+                        let url = match url.strip_prefix("plume://") {
+                            Some(rest) => format!("http://plume.{rest}"),
+                            None => url,
+                        };
                         let _ = tabs[active].view.load_url(&url);
                         tabs[active].url = url;
                     }
                     Msg::NewTab => {
-                        if let Ok(view) = open_tab(&window, &proxy, next_id, HOME) {
+                        if let Ok(view) = open_tab(&window, &proxy, next_id, NEWTAB) {
                             let _ = tabs[active].view.set_visible(false);
-                            tabs.push(Tab::new(next_id, view, HOME));
+                            tabs.push(Tab::new(next_id, view, NEWTAB));
                             active = tabs.len() - 1;
                             next_id += 1;
                         }
@@ -373,5 +403,15 @@ mod tests {
             js_str("a\\b\"c\nd\re\tf\u{2028}g\u{2029}h"),
             r#""a\\b\"c\u000ad\u000de\u0009f\u2028g\u2029h""#
         );
+    }
+
+    #[test]
+    fn newtab_forms() {
+        for u in ["plume://newtab", "plume://newtab/", "http://plume.newtab/", "https://plume.newtab"] {
+            assert!(super::is_newtab(u), "{u}");
+        }
+        for u in ["plume://other", "https://newtab.com", "http://plume.newtab.evil.com/"] {
+            assert!(!super::is_newtab(u), "{u}");
+        }
     }
 }
