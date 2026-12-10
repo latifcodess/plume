@@ -25,6 +25,7 @@
     -webkit-user-select: none; user-select: none; cursor: default;
   }
   html.mac body { padding-left: 80px; } /* place des feux tricolores */
+  html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
 
   #tabs { display: flex; gap: 2px; flex: 1 1 0; min-width: 0; overflow: hidden; }
   .t {
@@ -111,10 +112,10 @@
     if (e.button === 0 && !e.target.closest('.x')) send('tab:' + index(e.target));
   });
   tabs.addEventListener('click', e => {
-    if (e.target.closest('.x')) { send('tab:' + index(e.target)); send('close'); }
+    if (e.target.closest('.x')) send('close:' + index(e.target));
   });
   tabs.addEventListener('auxclick', e => {
-    if (e.button === 1 && e.target.closest('.t')) { send('tab:' + index(e.target)); send('close'); }
+    if (e.button === 1 && e.target.closest('.t')) send('close:' + index(e.target));
   });
   $('new').addEventListener('click', () => send('new'));
 

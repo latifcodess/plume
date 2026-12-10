@@ -19,6 +19,7 @@ enum Msg {
     Navigate(String),
     NewTab,
     CloseTab,
+    CloseAt(usize),
     Switch(usize),
     Started(u32, String),
     Loaded(u32, String),
@@ -156,6 +157,10 @@ fn main() -> wry::Result<()> {
                     Ok(i) => Msg::Switch(i),
                     Err(_) => return,
                 },
+                Some(("close", i)) => match i.parse() {
+                    Ok(i) => Msg::CloseAt(i),
+                    Err(_) => return,
+                },
                 _ if body == "new" => Msg::NewTab,
                 _ if body == "close" => Msg::CloseTab,
                 _ if body == "drag" => Msg::Drag,
@@ -169,6 +174,7 @@ fn main() -> wry::Result<()> {
     let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, 0, HOME)?, HOME)];
     let mut active = 0;
     let mut next_id = 1;
+    let mut fullscreen = false;
     window.set_visible(true);
 
     event_loop.run(move |event, _, control_flow| {
@@ -182,6 +188,12 @@ fn main() -> wry::Result<()> {
                 let _ = bar.set_bounds(bar_rect(w));
                 for t in &tabs {
                     let _ = t.view.set_bounds(content_rect(w, h));
+                }
+                // Plein écran : les feux tricolores disparaissent, la barre récupère leur place.
+                let fs = window.fullscreen().is_some();
+                if fs != fullscreen {
+                    fullscreen = fs;
+                    let _ = bar.evaluate_script(&format!("document.body.classList.toggle('fs', {fs})"));
                 }
             }
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => {
@@ -215,6 +227,15 @@ fn main() -> wry::Result<()> {
                         active = active.min(tabs.len() - 1);
                         let _ = tabs[active].view.set_visible(true);
                     }
+                    Msg::CloseAt(i) if i < tabs.len() && tabs.len() > 1 => {
+                        tabs.remove(i);
+                        if i < active {
+                            active -= 1; // même onglet actif, décalé d'un cran
+                        } else if i == active {
+                            active = active.min(tabs.len() - 1);
+                            let _ = tabs[active].view.set_visible(true);
+                        }
+                    }
                     Msg::Switch(i) if i < tabs.len() => {
                         let _ = tabs[active].view.set_visible(false);
                         active = i;
@@ -244,4 +265,17 @@ fn main() -> wry::Result<()> {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::js_str;
+
+    #[test]
+    fn js_str_escapes() {
+        assert_eq!(
+            js_str("a\\b\"c\nd\re\tf\u{2028}g\u{2029}h"),
+            r#""a\\b\"c\u000ad\u000de\u0009f\u2028g\u2029h""#
+        );
+    }
 }
