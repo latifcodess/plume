@@ -21,6 +21,15 @@ redémarrer. Ils restent modifiables à la main dans le fichier `config.txt`, un
 | `adblock` | `on`, `off` | `on` |
 | `history` | `on`, `off` (rien n'est enregistré) | `on` |
 
+## Pages internes
+
+Les pages `plume://` (nouvel onglet, réglages) ne s'ouvrent que depuis Plume lui-même : barre
+d'adresse, menu, raccourcis, boutons, ou une autre page `plume://`. Un site web ne peut pas y
+mener, ni par un lien, une redirection, `window.location`, un formulaire, `window.open` ou un
+cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
+aussi d'être affichées dans un cadre. Les liens qui ouvrent une nouvelle fenêtre
+(`target=_blank`, `window.open`) s'ouvrent dans un nouvel onglet.
+
 ## Historique et suggestions
 
 Pendant la saisie, le champ complète en gris le domaine le plus visité qui commence par le texte

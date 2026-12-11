@@ -1,4 +1,5 @@
 mod adblock;
+mod guard;
 mod history;
 mod settings;
 
@@ -11,6 +12,7 @@ use std::{
 };
 
 use adblock::Blocker;
+use guard::{Guard, Trust};
 use history::History;
 
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -24,7 +26,7 @@ use tao::{
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
     http::{header::CONTENT_TYPE, Response},
-    PageLoadEvent, Rect, WebView, WebViewBuilder,
+    NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder,
 };
 
 const BAR_H: f64 = 40.0;
@@ -45,6 +47,9 @@ const MAX_TAB_SUGGESTIONS: usize = 3;
 enum Msg {
     Navigate(String),
     NewTab,
+    /// Lien ouvert dans une nouvelle fenêtre par une page (target=_blank, window.open) :
+    /// ouvert dans un nouvel onglet.
+    OpenTab(String),
     CloseTab,
     CloseAt(usize),
     Switch(usize),
@@ -74,6 +79,8 @@ struct Tab {
     id: u32,
     /// `None` = onglet déchargé : seuls l'URL et le titre sont gardés.
     view: Option<WebView>,
+    /// Qui peut ouvrir une page plume:// dans cet onglet (recréée avec le webview).
+    guard: Rc<Guard>,
     url: String,
     title: String,
     /// Le titre a changé depuis le début du chargement (sinon c'est celui de la page précédente).
@@ -84,10 +91,11 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(id: u32, view: WebView, url: &str) -> Self {
+    fn new(id: u32, (view, guard): (WebView, Rc<Guard>), url: &str) -> Self {
         Tab {
             id,
             view: Some(view),
+            guard,
             url: url.into(),
             title: String::new(),
             fresh_title: false,
@@ -401,17 +409,33 @@ fn sync_adblock_item(item: &MenuItem, blocker: &Blocker, url: &str) {
     item.set_text(if blocker.excepted(url) { ADBLOCK_ON } else { ADBLOCK_OFF });
 }
 
+/// Charge `url` dans un onglet existant. Une page plume:// est autorisée par un jeton : c'est
+/// Plume qui la demande, pas la page affichée.
+fn load(tab: &Tab, url: &str) {
+    if let Some(view) = &tab.view {
+        if guard::is_internal(url) {
+            tab.guard.trust(Trust::Url(url.to_owned()));
+        }
+        let _ = view.load_url(url);
+    }
+}
+
 fn open_tab(
     window: &Window,
     proxy: &EventLoopProxy<Msg>,
     blocker: &Rc<Blocker>,
     id: u32,
     url: &str,
-) -> wry::Result<WebView> {
+) -> wry::Result<(WebView, Rc<Guard>)> {
     let (w, h) = logical_size(window);
-    let (p, pt, ps) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let (p, pt, ps, pn) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
     let hook = blocker.hook();
     let nav_hook = hook.clone();
+    let guard = Rc::new(Guard::default());
+    if guard::is_internal(url) {
+        guard.trust(Trust::Url(url.to_owned()));
+    }
+    let (nav_guard, load_guard) = (guard.clone(), guard.clone());
     let view = WebViewBuilder::new()
         .with_custom_protocol("plume".into(), |_, req| {
             let (status, body) = match local_page(&req.uri().to_string()) {
@@ -422,8 +446,22 @@ fn open_tab(
             Response::builder()
                 .status(status)
                 .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                // Jamais intégrée dans un cadre (ni par un site, ni par une autre page).
+                .header("X-Frame-Options", "DENY")
+                .header("Content-Security-Policy", "frame-ancestors 'none'")
                 .body(Cow::Borrowed(body.as_bytes()))
                 .expect("réponse plume://")
+        })
+        // Pages plume:// : seulement à la demande de Plume ou depuis une autre page plume://.
+        .with_navigation_handler(move |dest| nav_guard.decide(&dest))
+        // target=_blank, window.open : nouvel onglet, sauf vers une page interne.
+        .with_new_window_req_handler(move |dest, _| {
+            if !guard::is_internal(&dest) {
+                let _ = pn.send_event(Msg::OpenTab(dest));
+            } else {
+                eprintln!("plume: ouverture de {dest} dans une nouvelle fenêtre refusée");
+            }
+            NewWindowResponse::Deny
         })
         .with_url(url)
         .with_bounds(content_rect(w, h))
@@ -432,6 +470,8 @@ fn open_tab(
         .with_on_page_load_handler(move |ev, url| {
             let _ = p.send_event(match ev {
                 PageLoadEvent::Started => {
+                    // Page validée : elle est désormais l'origine des navigations de l'onglet.
+                    load_guard.committed(&url);
                     // Synchrone, avant les sous-ressources : bloqueur mis ou retiré selon le site.
                     nav_hook.navigating(&url);
                     Msg::Started(id, url)
@@ -454,7 +494,7 @@ fn open_tab(
         })
         .build_as_child(window)?;
     hook.bind(&view);
-    Ok(view)
+    Ok((view, guard))
 }
 
 fn hide(tab: &Tab) {
@@ -476,8 +516,9 @@ fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &R
 fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &Rc<Blocker>) -> bool {
     if tab.view.is_none() {
         match open_tab(window, proxy, blocker, tab.id, &tab.url) {
-            Ok(view) => {
+            Ok((view, guard)) => {
                 tab.view = Some(view);
+                tab.guard = guard;
                 tab.loading = true;
             }
             Err(e) => {
@@ -716,6 +757,11 @@ fn main() -> wry::Result<()> {
         .with_bounds(bar_rect(w))
         .with_transparent(true) // laisse voir le fond de fenêtre avant le premier rendu
         .with_accept_first_mouse(true) // déplacer/cliquer même quand la fenêtre est inactive
+        // La barre ne quitte jamais sa page (un lien déposé dessus, par exemple).
+        .with_navigation_handler({
+            let first = std::cell::Cell::new(true);
+            move |_| first.replace(false)
+        })
         .with_ipc_handler(move |req| {
             if let Some(msg) = parse_ipc(req.body()) {
                 let _ = p.send_event(msg);
@@ -873,15 +919,21 @@ fn main() -> wry::Result<()> {
                             Some(rest) => format!("http://plume.{rest}"),
                             None => url,
                         };
-                        if let Some(view) = &tabs[active].view {
-                            let _ = view.load_url(&url);
-                        }
+                        load(&tabs[active], &url);
                         tabs[active].url = url;
                     }
                     Msg::NewTab => {
                         if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, NEWTAB) {
                             hide(&tabs[active]);
                             tabs.push(Tab::new(next_id, view, NEWTAB));
+                            active = tabs.len() - 1;
+                            next_id += 1;
+                        }
+                    }
+                    Msg::OpenTab(url) => {
+                        if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, &url) {
+                            hide(&tabs[active]);
+                            tabs.push(Tab::new(next_id, view, &url));
                             active = tabs.len() - 1;
                             next_id += 1;
                         }
@@ -1095,6 +1147,7 @@ mod tests {
         let tab = |url: &str, title: &str| Tab {
             id: 0,
             view: None,
+            guard: Default::default(),
             url: url.into(),
             title: title.into(),
             fresh_title: true,
