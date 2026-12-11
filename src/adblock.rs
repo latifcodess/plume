@@ -5,6 +5,8 @@
 //! compilées une seule fois puis gardées en cache par WKContentRuleListStore.
 //! Ailleurs : tout compile, mais rien n'est bloqué.
 //!
+//! Fenêtres privées : exceptions temporaires en plus de allowlist.txt (`Temp`), jamais écrites.
+//!
 //! Exceptions par site : toutes les listes sont retirées du WKUserContentController de
 //! l'onglet au début de chaque navigation vers un site en exception, et remise
 //! sinon. Le changement se fait de façon synchrone dans le handler de début de
@@ -17,6 +19,9 @@ use std::{
 };
 
 use wry::WebView;
+
+/// Exceptions temporaires d'une fenêtre privée : liste en mémoire, sans fichier.
+pub type Temp = Rc<RefCell<Allowlist>>;
 
 /// Hôte d'une URL http(s), en minuscules, sans identifiants ni port.
 pub fn host(url: &str) -> Option<String> {
@@ -153,15 +158,20 @@ impl Blocker {
         self.allow.borrow_mut().remove(domain);
     }
 
-    /// Le site de cette URL est en exception.
-    pub fn excepted(&self, url: &str) -> bool {
-        host(url).is_some_and(|h| self.allow.borrow().covers(&h))
+    /// Le site de cette URL est en exception (allowlist.txt, ou exception temporaire `temp`).
+    pub fn excepted(&self, url: &str, temp: Option<&Temp>) -> bool {
+        host(url).is_some_and(|h| self.allow.borrow().covers(&h) || temp.is_some_and(|t| t.borrow().covers(&h)))
+    }
+
+    /// Le site est en exception dans allowlist.txt (une fenêtre privée ne peut pas l'en retirer).
+    pub fn saved_exception(&self, url: &str) -> bool {
+        self.excepted(url, None)
     }
 
     /// Faut-il bloquer sur cette page ? Jamais sur les pages plume:// ni sur un site en exception.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // utilisé par la partie macOS
-    pub fn should_block(&self, url: &str) -> bool {
-        self.enabled.get() && crate::local_page(url).is_none() && !self.excepted(url)
+    pub fn should_block(&self, url: &str, temp: Option<&Temp>) -> bool {
+        self.enabled.get() && crate::local_page(url).is_none() && !self.excepted(url, temp)
     }
 
     /// Bascule l'exception du site de `url` ; `None` si l'URL n'a pas de domaine.
@@ -171,9 +181,11 @@ impl Blocker {
     }
 
     /// Accroche du bloqueur pour un onglet : à créer avant le WebView, à lier après.
-    pub fn hook(self: &Rc<Self>) -> TabHook {
+    /// `temp` : exceptions temporaires de sa fenêtre privée.
+    pub fn hook(self: &Rc<Self>, temp: Option<Temp>) -> TabHook {
         TabHook {
             blocker: self.clone(),
+            temp,
             #[cfg(target_os = "macos")]
             ctl: Rc::new(std::cell::OnceCell::new()),
         }
@@ -185,6 +197,8 @@ impl Blocker {
 pub struct TabHook {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     blocker: Rc<Blocker>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    temp: Option<Temp>,
     #[cfg(target_os = "macos")]
     ctl: Rc<std::cell::OnceCell<objc2::rc::Retained<objc2_web_kit::WKUserContentController>>>,
 }
@@ -195,7 +209,7 @@ mod platform {
 
     impl Blocker {
         pub fn start(self: &Rc<Self>, _on_ready: impl Fn() + 'static) {}
-        pub fn apply(&self, _view: &WebView, _url: &str) {}
+        pub fn apply(&self, _view: &WebView, _url: &str, _temp: Option<&Temp>) {}
     }
 
     impl TabHook {
@@ -293,12 +307,12 @@ mod platform {
         }
 
         /// Met les listes sur le WebView selon le site affiché (après « prêt » ou une bascule).
-        pub fn apply(&self, view: &WebView, url: &str) {
-            self.apply_to(&view.manager(), url);
+        pub fn apply(&self, view: &WebView, url: &str, temp: Option<&Temp>) {
+            self.apply_to(&view.manager(), url, temp);
         }
 
-        fn apply_to(&self, ctl: &WKUserContentController, url: &str) {
-            let block = self.should_block(url);
+        fn apply_to(&self, ctl: &WKUserContentController, url: &str, temp: Option<&Temp>) {
+            let block = self.should_block(url, temp);
             for list in self.lists.borrow().iter() {
                 unsafe {
                     // Retirer puis remettre : jamais de doublon, et sans effet si absente.
@@ -319,7 +333,7 @@ mod platform {
         /// À appeler au début de chaque navigation de la page principale.
         pub fn navigating(&self, url: &str) {
             if let Some(ctl) = self.ctl.get() {
-                self.blocker.apply_to(ctl, url);
+                self.blocker.apply_to(ctl, url, self.temp.as_ref());
             }
         }
     }
@@ -379,17 +393,24 @@ mod tests {
     #[test]
     fn newtab_is_never_blocked() {
         let b = Blocker::new(true, Allowlist::parse("example.com", None));
-        assert!(!b.should_block("plume://newtab"));
-        assert!(!b.should_block("https://www.example.com/"));
-        assert_eq!(b.should_block("https://news.site/"), cfg!(target_os = "macos"));
+        assert!(!b.should_block("plume://newtab", None));
+        assert!(!b.should_block("https://www.example.com/", None));
+        assert_eq!(b.should_block("https://news.site/", None), cfg!(target_os = "macos"));
         let off = Blocker::new(false, Allowlist::parse("", None));
-        assert!(!off.should_block("https://news.site/"));
-        assert!(!b.should_block("plume://settings"));
+        assert!(!off.should_block("https://news.site/", None));
+        assert!(!b.should_block("plume://settings", None));
         // Réglages : désactivé puis réactivé sans redémarrer.
         b.set_enabled(false);
-        assert!(!b.should_block("https://news.site/"));
+        assert!(!b.should_block("https://news.site/", None));
         b.set_enabled(true);
-        assert_eq!(b.should_block("https://news.site/"), cfg!(target_os = "macos"));
+        assert_eq!(b.should_block("https://news.site/", None), cfg!(target_os = "macos"));
+        // Fenêtre privée : exception temporaire, rien d'écrit (liste sans fichier).
+        let temp: Temp = Rc::new(RefCell::new(Allowlist::parse("", None)));
+        assert!(temp.borrow_mut().toggle("news.site"));
+        assert!(!b.should_block("https://news.site/", Some(&temp)));
+        assert!(b.excepted("https://www.news.site/x", Some(&temp)));
+        assert!(!b.saved_exception("https://news.site/"));
+        assert_eq!(b.should_block("https://news.site/", None), cfg!(target_os = "macos"));
     }
 
     #[test]

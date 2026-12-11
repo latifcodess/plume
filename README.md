@@ -55,6 +55,8 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 |---|---|---|
 | `history` | `true`, `false` (rien n'est enregistré) | `true` |
 | `adblock` | `true`, `false` (macOS) | `true` |
+| `private-accent` | teinte de la barre des fenêtres privées, `#rrggbb` | `#8e5cf7` |
+| `private-shortcut-enabled` | `true`, `false` : raccourci de `new_private_window` | `true` |
 | `unload-after` | minutes avant de décharger un onglet inactif ; `0` = jamais | `5` |
 
 Les anciennes valeurs `on` et `off` restent acceptées.
@@ -83,6 +85,16 @@ suivants dans le menu « Autres raccourcis ».
 | `back`, `forward` | `cmd+[`, `cmd+]` | `ctrl+[`, `ctrl+]` |
 | `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
 | `open_menu` | aucun | aucun |
+
+## Navigation privée
+
+**Fichier › Nouvelle fenêtre privée** (⇧⌘N, Ctrl+Shift+N ailleurs) ouvre une fenêtre dont la
+barre est teintée (`private-accent`) et marquée d'une petite icône. Rien n'y est écrit sur le
+disque : pas d'historique (les suggestions lisent l'historique existant sans rien y ajouter),
+cookies, cache et stockage local gardés en mémoire et oubliés à la fermeture de la fenêtre. Sur
+macOS, les onglets d'une même fenêtre privée partagent leur session, et chaque fenêtre privée a la
+sienne ; sous Windows, les fenêtres privées partagent une session InPrivate. Le bloqueur reste
+actif ; ⇧⌘B y ajoute une exception temporaire, sans toucher à `allowlist.txt`.
 
 ## Pages internes
 

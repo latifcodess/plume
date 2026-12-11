@@ -183,6 +183,9 @@ pub const ENGINES: &[(&str, &str, &str)] = &[
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q={q}"),
 ];
 
+/// Violet des fenêtres privées : lisible en clair comme en sombre.
+const PRIVATE_ACCENT: Rgb = Rgb(0x8e, 0x5c, 0xf7);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub theme: ThemePref,
@@ -203,6 +206,10 @@ pub struct Config {
     pub homepage: String,
     pub history: bool,
     pub adblock: bool,
+    /// Teinte de la barre des fenêtres privées.
+    pub private_accent: Rgb,
+    /// Raccourci de new_private_window actif.
+    pub private_shortcut: bool,
     /// Minutes, 0 = jamais.
     pub unload_after: u64,
     /// Raccourcis actifs, dans l'ordre (le premier d'une action va dans le menu).
@@ -228,6 +235,8 @@ impl Default for Config {
             homepage: crate::NEWTAB.into(),
             history: true,
             adblock: true,
+            private_accent: PRIVATE_ACCENT,
+            private_shortcut: true,
             unload_after: 5,
             keybinds: default_keybinds()
                 .iter()
@@ -265,6 +274,8 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Navigation", "homepage", "plume://newtab", "Page des nouveaux onglets et fenêtres : plume://newtab ou une URL."),
     ("Confidentialité", "history", "true", "Enregistrer l'historique (true ou false)."),
     ("Confidentialité", "adblock", "true", "Bloqueur de pubs et de traqueurs, macOS (true ou false)."),
+    ("Confidentialité", "private-accent", "#8e5cf7", "Teinte de la barre des fenêtres privées (#rrggbb)."),
+    ("Confidentialité", "private-shortcut-enabled", "true", "Raccourci de new_private_window actif (true ou false)."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
 ];
 
@@ -381,6 +392,8 @@ impl Config {
             "homepage" => self.homepage = parse_homepage(v)?,
             "history" => self.history = parse_bool(v)?,
             "adblock" => self.adblock = parse_bool(v)?,
+            "private-accent" => self.private_accent = parse_color(v)?.ok_or("couleur #rrggbb attendue")?,
+            "private-shortcut-enabled" => self.private_shortcut = parse_bool(v)?,
             "unload-after" => {
                 self.unload_after = v.parse().ok().filter(|m| *m <= 7 * 24 * 60).ok_or("nombre de minutes attendu (0 = jamais)")?
             }
@@ -421,6 +434,8 @@ impl Config {
             "homepage" => self.homepage = prev.homepage.clone(),
             "history" => self.history = prev.history,
             "adblock" => self.adblock = prev.adblock,
+            "private-accent" => self.private_accent = prev.private_accent,
+            "private-shortcut-enabled" => self.private_shortcut = prev.private_shortcut,
             "unload-after" => self.unload_after = prev.unload_after,
             _ => {}
         }
@@ -468,6 +483,9 @@ impl Config {
         }
         for key in invalid.iter().filter(|k| !valid.contains(k)) {
             c.keep(prev, key);
+        }
+        if !c.private_shortcut {
+            c.keybinds.retain(|b| b.action != Action::NewPrivateWindow);
         }
         if c.search == "custom" && c.search_url.is_empty() {
             warnings.push("search = custom sans search-url : moteur précédent gardé".into());
@@ -662,6 +680,9 @@ mod tests {
         assert_eq!(c.keybind(Action::CloseTab), None); // cmd+w repris par reload
         assert_eq!(c.keybinds.iter().filter(|b| b.action == Action::ZoomIn).count(), 2);
         assert_eq!(Config::parse("keybind = clear", &Config::default()).0.keybinds, vec![]);
+        let (c, w) = Config::parse("private-shortcut-enabled = false\nprivate-accent = #123", &Config::default());
+        assert!(w.is_empty() && c.keybind(Action::NewPrivateWindow).is_none());
+        assert_eq!(c.private_accent, Rgb(0x11, 0x22, 0x33));
         assert_eq!(Action::parse("goto-tab-3"), Some(Action::GotoTab(3)));
         assert_eq!(Action::parse("goto_tab_0"), None);
         assert_eq!(Action::GotoTab(9).name(), "goto_tab_9");

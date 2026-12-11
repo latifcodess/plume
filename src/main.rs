@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use adblock::Blocker;
+use adblock::{Blocker, Temp};
 use config::{Action, Config, ENGINES, ThemePref};
 use guard::{Guard, Trust};
 use history::History;
@@ -170,6 +170,7 @@ fn appearance_css(c: &Config) -> String {
         c.tab_max_width,
         if c.tab_center { "center" } else { "flex-start" }
     );
+    let _ = write!(css, ";--private:{}", c.private_accent.css());
     if !c.font_family.is_empty() {
         let _ = write!(css, ";--font:{}, -apple-system, BlinkMacSystemFont, system-ui, sans-serif", c.font_family);
     }
@@ -398,6 +399,7 @@ impl Menus {
             true,
             &[
                 &item(Action::NewTab),
+                &item(Action::NewPrivateWindow),
                 &item(Action::CloseTab),
                 &sep(),
                 &item(Action::FocusAddressBar),
@@ -500,9 +502,9 @@ impl Menus {
 }
 
 /// Met l'item du bloqueur en phase avec le site de l'onglet actif.
-fn sync_adblock_item(item: &MenuItem, blocker: &Blocker, url: &str) {
+fn sync_adblock_item(item: &MenuItem, blocker: &Blocker, url: &str, temp: Option<&Temp>) {
     item.set_enabled(blocker.active() && adblock::host(url).is_some());
-    item.set_text(if blocker.excepted(url) { ADBLOCK_ON } else { ADBLOCK_OFF });
+    item.set_text(if blocker.excepted(url, temp) { ADBLOCK_ON } else { ADBLOCK_OFF });
 }
 
 /// Charge `url` dans un onglet existant. Une page plume:// est autorisée par un jeton : c'est
@@ -516,11 +518,12 @@ fn load(tab: &Tab, url: &str) {
     }
 }
 
-fn open_tab(window: &Window, app: &Shared, id: u32, url: &str) -> wry::Result<(WebView, Rc<Guard>)> {
+/// Crée le webview d'un onglet. `private` : onglet d'une fenêtre privée (stockage non persistant).
+fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, private: Option<&Private>) -> wry::Result<(WebView, Rc<Guard>)> {
     let (w, h) = logical_size(window);
     let proxy = &app.proxy;
     let (p, pt, ps, pn) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
-    let hook = app.blocker.hook();
+    let hook = app.blocker.hook(private.map(|p| p.allow.clone()));
     let nav_hook = hook.clone();
     let guard = Rc::new(Guard::default());
     if guard::is_internal(url) {
@@ -556,6 +559,8 @@ fn open_tab(window: &Window, app: &Shared, id: u32, url: &str) -> wry::Result<(W
         })
         .with_url(url)
         .with_bounds(content_rect(w, h, app.bar_h.get()))
+        // Cookies, cache, stockage local : en mémoire seulement (macOS : voir Private).
+        .with_incognito(private.is_some())
         // Builds de debug : pages inspectables depuis Safari (menu Développement › Plume).
         .with_devtools(cfg!(debug_assertions))
         .with_on_page_load_handler(move |ev, url| {
@@ -586,6 +591,20 @@ fn open_tab(window: &Window, app: &Shared, id: u32, url: &str) -> wry::Result<(W
         ;
     #[cfg(target_os = "windows")]
     let view = wry::WebViewBuilderExtWindows::with_theme(view, wry_theme(app.theme.get()));
+    // macOS : avec incognito seul, chaque onglet aurait son propre magasin (connexion perdue d'un
+    // onglet à l'autre). Configuration neuve par onglet, mais magasin commun à la fenêtre.
+    #[cfg(target_os = "macos")]
+    let view = match private {
+        Some(p) => {
+            use objc2_web_kit::WKWebViewConfiguration;
+            use wry::WebViewBuilderExtMacos;
+            let mtm = objc2::MainThreadMarker::new().expect("fil principal");
+            let config = unsafe { WKWebViewConfiguration::new(mtm) };
+            unsafe { config.setWebsiteDataStore(&p.store) };
+            view.with_webview_configuration(config)
+        }
+        None => view,
+    };
     let view = view.build_as_child(window)?;
     hook.bind(&view);
     Ok((view, guard))
@@ -598,8 +617,8 @@ fn hide(tab: &Tab) {
 }
 
 /// Affiche un onglet, en recréant son webview s'il était déchargé.
-fn show(tab: &mut Tab, window: &Window, app: &Shared) {
-    if wake(tab, window, app)
+fn show(tab: &mut Tab, window: &Window, app: &Shared, private: Option<&Private>) {
+    if wake(tab, window, app, private)
         && let Some(view) = &tab.view
     {
         let _ = view.set_visible(true);
@@ -607,9 +626,9 @@ fn show(tab: &mut Tab, window: &Window, app: &Shared) {
 }
 
 /// Recrée le webview d'un onglet déchargé (il apparaît visible). `false` si la création échoue.
-fn wake(tab: &mut Tab, window: &Window, app: &Shared) -> bool {
+fn wake(tab: &mut Tab, window: &Window, app: &Shared, private: Option<&Private>) -> bool {
     if tab.view.is_none() {
-        match open_tab(window, app, tab.id, &tab.url) {
+        match open_tab(window, app, tab.id, &tab.url, private) {
             Ok((view, guard)) => {
                 if tab.zoom != 1.0 {
                     let _ = view.zoom(tab.zoom);
@@ -795,7 +814,7 @@ fn send_settings(tabs: &[Tab], state: &settings::State) {
     }
 }
 
-fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
+fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker, temp: Option<&Temp>) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
     // La barre n'affiche jamais l'URL des pages plume:// (champ vide en saisie). Titre vide
     // pour un nouvel onglet (« Nouvel onglet »), « Réglages » en attendant celui de la page.
@@ -809,7 +828,7 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     });
     let loading = join(&|t| t.loading.to_string());
     let unloaded = join(&|t| t.view.is_none().to_string());
-    let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url)).to_string());
+    let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url, temp)).to_string());
     // Onglet actif vide : les suggestions s'affichent dans la page, sinon en îlot flottant.
     let blank = tabs.get(active).is_some_and(|t| is_newtab(&t.url));
     let _ = bar.evaluate_script(&format!(
@@ -826,6 +845,10 @@ struct Win {
     /// Hauteur de la liste de suggestions (0 = fermée).
     overlay: f64,
     fullscreen: bool,
+    /// Fenêtre privée.
+    private: Option<Private>,
+    /// Passer en mode saisie dès que la barre est prête (nouvelle fenêtre privée).
+    edit_on_ready: bool,
 }
 
 impl Win {
@@ -833,8 +856,22 @@ impl Win {
         self.window.id()
     }
 
+    /// Exceptions temporaires du bloqueur (fenêtre privée).
+    fn temp(&self) -> Option<&Temp> {
+        self.private.as_ref().map(|p| &p.allow)
+    }
+
     fn render(&self, blocker: &Blocker) {
-        render(&self.bar, &self.tabs, self.active, blocker);
+        render(&self.bar, &self.tabs, self.active, blocker, self.temp());
+    }
+
+    /// Listes du bloqueur remises sur chaque onglet (prêtes, activées ou désactivées).
+    fn apply_blocker(&self, blocker: &Blocker) {
+        for t in &self.tabs {
+            if let Some(view) = &t.view {
+                blocker.apply(view, &t.url, self.temp());
+            }
+        }
     }
 
     /// Barre et pages recalées sur la taille de la fenêtre.
@@ -848,7 +885,7 @@ impl Win {
 
     /// Ouvre `url` dans un nouvel onglet, qui devient l'onglet actif.
     fn open(&mut self, app: &Shared, id: u32, url: &str) -> bool {
-        match open_tab(&self.window, app, id, url) {
+        match open_tab(&self.window, app, id, url, self.private.as_ref()) {
             Ok(view) => {
                 hide(&self.tabs[self.active]);
                 self.tabs.push(Tab::new(id, view, url));
@@ -864,11 +901,11 @@ impl Win {
 
     /// Bascule sur l'onglet `i` (recréé s'il était déchargé ; si ça échoue, on reste où on est).
     fn switch(&mut self, app: &Shared, i: usize) {
-        if i < self.tabs.len() && i != self.active && wake(&mut self.tabs[i], &self.window, app) {
+        if i < self.tabs.len() && i != self.active && wake(&mut self.tabs[i], &self.window, app, self.private.as_ref()) {
             hide(&self.tabs[self.active]);
             self.active = i;
             self.tabs[i].last_active = Instant::now();
-            show(&mut self.tabs[i], &self.window, app);
+            show(&mut self.tabs[i], &self.window, app, self.private.as_ref());
         }
     }
 
@@ -882,7 +919,7 @@ impl Win {
             self.active -= 1; // même onglet actif, décalé d'un cran
         } else if i == self.active {
             self.active = self.active.min(self.tabs.len() - 1);
-            show(&mut self.tabs[self.active], &self.window, app);
+            show(&mut self.tabs[self.active], &self.window, app, self.private.as_ref());
         }
     }
 
@@ -937,11 +974,41 @@ struct Shared {
     theme: Cell<ThemePref>,
 }
 
-/// Crée une fenêtre avec sa barre et un premier onglet sur `url`.
-fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, id: u32, url: &str) -> wry::Result<Win> {
+/// Fenêtre privée : rien d'écrit sur le disque (ni historique, ni allowlist.txt, ni données
+/// des sites), exceptions du bloqueur gardées le temps de la fenêtre.
+struct Private {
+    allow: Temp,
+    /// macOS : magasin de données non persistant (cookies, cache, stockage local) partagé par
+    /// les onglets de la fenêtre, oublié quand elle se ferme. Sous Windows, WebView2 partage
+    /// une session InPrivate entre ses webviews privés.
+    #[cfg(target_os = "macos")]
+    store: objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>,
+}
+
+impl Private {
+    fn new() -> Private {
+        Private {
+            allow: Rc::new(std::cell::RefCell::new(adblock::Allowlist::parse("", None))),
+            #[cfg(target_os = "macos")]
+            store: unsafe {
+                objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(objc2::MainThreadMarker::new().expect("fil principal"))
+            },
+        }
+    }
+}
+
+/// Crée une fenêtre avec sa barre et un premier onglet sur `url` (invisible : à montrer).
+fn create_window(
+    target: &EventLoopWindowTarget<Ev>,
+    app: &Shared,
+    menu: &Menu,
+    id: u32,
+    url: &str,
+    private: Option<Private>,
+) -> wry::Result<Win> {
     let bar_h = app.bar_h.get();
     let builder = WindowBuilder::new()
-        .with_title("Plume")
+        .with_title(if private.is_some() { "Plume — fenêtre privée" } else { "Plume" })
         .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
         .with_visible(false);
     // Barre de titre transparente : les feux tricolores se posent dans la barre Plume,
@@ -988,8 +1055,17 @@ fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, 
     #[cfg(target_os = "macos")]
     let _ = menu; // menu de l'application, installé une fois pour toutes
 
-    let first = open_tab(&window, app, id, url)?;
-    Ok(Win { window, bar, tabs: vec![Tab::new(id, first, url)], active: 0, overlay: 0.0, fullscreen: false })
+    let first = open_tab(&window, app, id, url, private.as_ref())?;
+    Ok(Win {
+        window,
+        bar,
+        tabs: vec![Tab::new(id, first, url)],
+        active: 0,
+        overlay: 0.0,
+        fullscreen: false,
+        private,
+        edit_on_ready: false,
+    })
 }
 
 /// Lit config.txt : texte et date de modification (vide si le fichier manque).
@@ -1043,6 +1119,8 @@ struct App {
     flush_at: Option<Instant>,
     /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
     pending_notice: Option<String>,
+    /// Fenêtres privées demandées : créées par la boucle (qui a accès à la cible tao).
+    want_private: usize,
 }
 
 impl App {
@@ -1079,7 +1157,7 @@ impl App {
     /// Item « bloqueur sur ce site » du menu, d'après l'onglet actif de la fenêtre au premier plan.
     fn sync_menu(&self) {
         if let (Some(w), Some(item)) = (self.target(None).map(|i| &self.wins[i]), self.menus.item(Action::ToggleAdblockSite)) {
-            sync_adblock_item(item, &self.shared.blocker, &w.tabs[w.active].url);
+            sync_adblock_item(item, &self.shared.blocker, &w.tabs[w.active].url, w.temp());
         }
     }
 
@@ -1091,6 +1169,11 @@ impl App {
         }
         self.next_check = now + UNLOAD_CHECK;
         for w in &mut self.wins {
+            // Linux : WebKitGTK n'a qu'un contexte éphémère par onglet privé, un onglet recréé y
+            // perdrait sa session.
+            if cfg!(target_os = "linux") && w.private.is_some() {
+                continue;
+            }
             let idle = w.tabs.iter().map(|t| (t.view.is_some(), t.last_active));
             let unloaded = tabs_to_unload(idle, w.active, now, after);
             for &i in &unloaded {
@@ -1173,10 +1256,8 @@ impl App {
             blocker.set_enabled(c.adblock);
             start_blocker(blocker, &self.shared.proxy); // première activation
             // Listes mises ou retirées tout de suite ; effet au prochain chargement.
-            for t in self.wins.iter().flat_map(|w| &w.tabs) {
-                if let Some(view) = &t.view {
-                    blocker.apply(view, &t.url);
-                }
+            for w in &self.wins {
+                w.apply_blocker(blocker);
             }
         }
         if c.keybinds != old.keybinds {
@@ -1284,8 +1365,9 @@ impl App {
                     let _ = view.zoom(tab.zoom);
                 }
             }
-            // Fenêtre privée et menu de la barre : parties suivantes.
-            Action::NewPrivateWindow | Action::OpenMenu => {}
+            Action::NewPrivateWindow => self.want_private += 1,
+            // Menu de la barre : partie suivante.
+            Action::OpenMenu => {}
         }
     }
 
@@ -1296,8 +1378,15 @@ impl App {
         match msg {
             Msg::Action(a) => return self.action(t, a),
             Msg::BarReady => {
-                let w = &self.wins[t];
+                let w = &mut self.wins[t];
                 let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
+                if w.private.is_some() {
+                    let _ = w.bar.evaluate_script("document.documentElement.classList.add('private')");
+                }
+                if std::mem::take(&mut w.edit_on_ready) {
+                    let _ = w.bar.focus();
+                    let _ = w.bar.evaluate_script("edit('')");
+                }
                 if let Some(text) = self.pending_notice.take() {
                     w.notice(&text, true);
                 }
@@ -1335,20 +1424,29 @@ impl App {
                 return;
             }
             Msg::AdblockReady => {
-                for t in self.wins.iter().flat_map(|w| &w.tabs) {
-                    if let Some(view) = &t.view {
-                        blocker.apply(view, &t.url);
-                    }
+                for w in &self.wins {
+                    w.apply_blocker(&blocker);
                 }
             }
             Msg::ToggleAdblock => {
                 let w = &self.wins[t];
                 let tab = &w.tabs[w.active];
-                if blocker.active()
-                    && blocker.toggle(&tab.url).is_some()
-                    && let Some(view) = &tab.view
-                {
-                    blocker.apply(view, &tab.url);
+                let toggled = match (w.temp(), adblock::host(&tab.url)) {
+                    _ if !blocker.active() => false,
+                    (_, None) => false,
+                    // Fenêtre privée : exception temporaire, allowlist.txt n'est pas touché.
+                    (Some(_), Some(_)) if blocker.saved_exception(&tab.url) => {
+                        w.notice("Exception enregistrée : à retirer depuis une fenêtre normale", true);
+                        false
+                    }
+                    (Some(temp), Some(host)) => {
+                        temp.borrow_mut().toggle(&host);
+                        true
+                    }
+                    (None, Some(_)) => blocker.toggle(&tab.url).is_some(),
+                };
+                if toggled && let Some(view) = &tab.view {
+                    blocker.apply(view, &tab.url, w.temp());
                     let _ = view.reload();
                 }
                 self.send_settings(); // liste des exceptions
@@ -1395,10 +1493,12 @@ impl App {
             Msg::Loaded(id, url) => {
                 let search = self.search().to_owned();
                 if let Some((w, i)) = self.find_tab(id) {
+                    let private = self.wins[w].private.is_some();
                     let tab = &mut self.wins[w].tabs[i];
                     tab.url = url;
                     tab.loading = false;
-                    if self.cfg.history && records(&tab.url, &search) {
+                    // Fenêtre privée : rien dans l'historique.
+                    if self.cfg.history && !private && records(&tab.url, &search) {
                         let title = if tab.fresh_title { tab.title.as_str() } else { "" };
                         self.history.visit(&tab.url, title, history::now());
                     }
@@ -1406,10 +1506,11 @@ impl App {
             }
             Msg::Title(id, title) => {
                 if let Some((w, i)) = self.find_tab(id) {
+                    let private = self.wins[w].private.is_some();
                     let tab = &mut self.wins[w].tabs[i];
                     tab.title = title;
                     tab.fresh_title = true;
-                    if self.cfg.history {
+                    if self.cfg.history && !private {
                         self.history.set_title(&tab.url, &tab.title);
                     }
                 }
@@ -1466,7 +1567,7 @@ fn main() -> wry::Result<()> {
 
     start_blocker(&shared.blocker, &shared.proxy);
     set_pages(&cfg);
-    let first = create_window(&event_loop, &shared, &menus.menu, 0, &cfg.homepage)?;
+    let first = create_window(&event_loop, &shared, &menus.menu, 0, &cfg.homepage, None)?;
     let mut app = App {
         focused: Some(first.id()),
         wins: vec![first],
@@ -1481,11 +1582,12 @@ fn main() -> wry::Result<()> {
         next_check: Instant::now() + UNLOAD_CHECK,
         flush_at: None,
         pending_notice: warnings_notice(&warnings),
+        want_private: 0,
     };
     app.apply_config(cfg);
     app.wins[0].window.set_visible(true);
 
-    event_loop.run(move |event, _target, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         let now = Instant::now();
         // L'onglet actif de chaque fenêtre est rafraîchi à chaque événement : au moment où on
         // le quitte, `last_active` vaut donc l'instant du changement.
@@ -1544,7 +1646,26 @@ fn main() -> wry::Result<()> {
                     w.window.set_background_color(Some(bg_color(effective_theme(&w.window, app.cfg.theme), &app.cfg)));
                 }
             }
-            Event::UserEvent(Ev(win, msg)) => app.handle(win, msg),
+            Event::UserEvent(Ev(win, msg)) => {
+                app.handle(win, msg);
+                // Nouvelle fenêtre privée : premier onglet sur la page d'accueil, barre en saisie.
+                while app.want_private > 0 {
+                    app.want_private -= 1;
+                    let (id, home) = (app.new_id(), app.cfg.homepage.clone());
+                    match create_window(target, &app.shared, &app.menus.menu, id, &home, Some(Private::new())) {
+                        Ok(mut w) => {
+                            w.apply_theme(&app.cfg);
+                            w.edit_on_ready = true;
+                            w.window.set_visible(true);
+                            w.window.set_focus();
+                            app.focused = Some(w.id());
+                            app.wins.push(w);
+                            app.sync_menu();
+                        }
+                        Err(e) => eprintln!("plume: impossible d'ouvrir une fenêtre privée : {e}"),
+                    }
+                }
+            }
             _ => {}
         }
     });
@@ -1607,7 +1728,7 @@ font-family = Inter
 show-new-tab-button = false
 tab-align = center", &Config::default());
         let css = appearance_css(&c);
-        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--font:Inter, "), "{css}");
+        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--private:#8e5cf7;--font:Inter, "), "{css}");
         assert!(css.contains("@media (prefers-color-scheme: dark){:root{--bg:#000000;}}"), "{css}");
         assert!(!css.contains("light"), "{css}");
         assert!(css.ends_with("#new{display:none}"));

@@ -34,6 +34,15 @@
     -webkit-user-select: none; user-select: none; cursor: default;
   }
   html.mac body { padding-left: 80px; } /* place des feux tricolores */
+
+  /* Fenêtre privée : barre teintée (private-accent) et petite icône à gauche des onglets. */
+  html.private body {
+    background: color-mix(in srgb, var(--private, #8e5cf7) 13%, var(--bg));
+    border-bottom-color: color-mix(in srgb, var(--private, #8e5cf7) 30%, transparent);
+  }
+  #pv { display: none; flex: none; width: 22px; height: 26px; place-items: center; color: var(--private, #8e5cf7); }
+  html.private #pv { display: grid; }
+  html.private.edit #pv { display: none; }
   html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
 
   /* Onglets : parts égales, titre centré, ni bordure ni fond au repos */
@@ -134,6 +143,7 @@
   html.note #note { display: flex; }
 </style><style id="user"></style></head>
 <body>
+  <span id="pv" title="Fenêtre privée : ni historique, ni cookies gardés après fermeture"><svg width="16" height="16"><path d="M2 6.5c2-1 4-1.5 6-1.5s4 .5 6 1.5"/><path d="M4.5 5.3L5.3 2.5h5.4l.8 2.8"/><circle cx="5" cy="10.5" r="2"/><circle cx="11" cy="10.5" r="2"/><path d="M7 10.3c.6-.4 1.4-.4 2 0"/></svg></span>
   <div id="tabs"></div>
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
   <div id="note" title="Cliquer pour fermer"><span></span></div>
@@ -342,6 +352,7 @@
 
   // Zone vide de la barre (sa hauteur, hors éléments interactifs).
   const empty = e => e.clientY < BAR && !e.target.closest('input, button, .t, #field, #list, #note');
+  // L'icône de fenêtre privée fait partie de la zone vide (déplacer la fenêtre).
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
   document.addEventListener('mousedown', e => {
     if (e.button !== 0 || !empty(e)) return;
