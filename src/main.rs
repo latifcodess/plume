@@ -59,8 +59,9 @@ enum Msg {
     AdblockReady,
     /// Texte tapé dans le champ : la barre attend des suggestions.
     Query(String),
-    /// Liste de suggestions affichée (`true`) ou fermée : la barre s'agrandit par-dessus la page.
-    Overlay(bool),
+    /// Hauteur (px) de la liste de suggestions, 0 = fermée : la barre s'agrandit d'autant,
+    /// par-dessus le haut de la page.
+    Overlay(f64),
 }
 
 struct Tab {
@@ -233,11 +234,11 @@ fn bar_rect(w: f64) -> Rect {
     }
 }
 
-/// Barre agrandie à toute la fenêtre : la liste de suggestions passe par-dessus la page.
-fn overlay_rect(w: f64, h: f64) -> Rect {
+/// Barre agrandie de `list` px pour la liste de suggestions (sans dépasser la fenêtre).
+fn bar_bounds(w: f64, h: f64, list: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
-        size: LogicalSize::new(w, h.max(BAR_H)).into(),
+        size: LogicalSize::new(w, (BAR_H + list).min(h.max(BAR_H))).into(),
     }
 }
 
@@ -300,7 +301,7 @@ fn parse_ipc(body: &str) -> Option<Msg> {
         Some(("tab", i)) => Msg::Switch(i.parse().ok()?),
         Some(("close", i)) => Msg::CloseAt(i.parse().ok()?),
         Some(("q", text)) => Msg::Query(text.into()),
-        Some(("list", on)) => Msg::Overlay(on == "1"),
+        Some(("list", h)) => Msg::Overlay(h.parse::<f64>().ok().filter(|h| h.is_finite())?.max(0.0)),
         _ if body == "new" => Msg::NewTab,
         _ if body == "close" => Msg::CloseTab,
         _ if body == "drag" => Msg::Drag,
@@ -467,8 +468,9 @@ fn display_host(url: &str) -> String {
     }
 }
 
-/// Ligne de suggestion : (genre, titre, domaine, cible). Genres : « go », « search » et
-/// « hist » (cible = URL à ouvrir), « tab » (cible = indice de l'onglet).
+/// Ligne de suggestion : (genre, titre, détail en gris, cible). Genres : « go », « search » et
+/// « hist » (cible = URL à ouvrir), « tab » (cible = indice de l'onglet). La barre ajoute
+/// devant « Aller à », « Rechercher » ou « Basculer vers l'onglet » selon le genre.
 type Suggestion = (&'static str, String, String, String);
 
 /// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
@@ -480,12 +482,11 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         return out;
     }
     if is_address(text) {
-        out.push(("go", format!("Aller à {text}"), String::new(), normalize(text, search)));
+        out.push(("go", text.into(), String::new(), normalize(text, search)));
     }
     // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
-    let engine = engine_label(search);
     let query = format!("{search}{}", urlencoding::encode(text));
-    out.push(("search", format!("Rechercher « {text} » avec {engine}"), String::new(), query));
+    out.push(("search", text.into(), engine_label(search).into(), query));
 
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     let mut open: Vec<&str> = Vec::new();
@@ -510,6 +511,17 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         out.push(("hist", title, host, e.url.clone()));
     }
     out
+}
+
+/// Complétion en ligne : ce qu'il faut ajouter au texte tapé pour atteindre le domaine (ou le
+/// segment d'URL) le plus visité de l'historique, sinon d'un onglet ouvert.
+fn inline_completion(text: &str, tabs: &[Tab], history: &History, now: u64) -> Option<String> {
+    let key = history::completion_key(text)?;
+    let full = history.complete(text, now).or_else(|| {
+        let urls = tabs.iter().filter(|t| !is_newtab(&t.url)).map(|t| t.url.to_ascii_lowercase());
+        urls.filter_map(|u| history::complete_url(&u, &key)).next()
+    })?;
+    full.get(key.len()..).filter(|rest| !rest.is_empty()).map(str::to_owned)
 }
 
 /// Appel `suggest(texte, lignes, complétion)` pour la barre (chaînes échappées par js_str).
@@ -661,7 +673,7 @@ fn main() -> wry::Result<()> {
     let mut fullscreen = false;
     let mut next_check = Instant::now() + UNLOAD_CHECK;
     let mut flush_at: Option<Instant> = None;
-    let mut overlay = false;
+    let mut overlay = 0.0; // hauteur de la liste de suggestions
     window.set_visible(true);
 
     event_loop.run(move |event, _, control_flow| {
@@ -708,7 +720,7 @@ fn main() -> wry::Result<()> {
             Event::LoopDestroyed => history.flush(),
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
                 let (w, h) = logical_size(&window);
-                let _ = bar.set_bounds(if overlay { overlay_rect(w, h) } else { bar_rect(w) });
+                let _ = bar.set_bounds(bar_bounds(w, h, overlay));
                 for view in tabs.iter().filter_map(|t| t.view.as_ref()) {
                     let _ = view.set_bounds(content_rect(w, h));
                 }
@@ -735,15 +747,15 @@ fn main() -> wry::Result<()> {
                     Msg::Query(text) => {
                         let now = history::now();
                         let rows = suggestions(&text, search, &tabs, active, &history, now);
-                        let completion = history.complete(&text, now);
+                        let completion = inline_completion(&text, &tabs, &history, now);
                         let _ = bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
                         return;
                     }
-                    Msg::Overlay(on) => {
-                        overlay = on;
+                    Msg::Overlay(list) => {
+                        overlay = list;
                         let (w, h) = logical_size(&window);
-                        let _ = bar.set_bounds(if on { overlay_rect(w, h) } else { bar_rect(w) });
-                        if on {
+                        let _ = bar.set_bounds(bar_bounds(w, h, list));
+                        if list > 0.0 {
                             raise(&bar);
                         }
                         return;
@@ -845,7 +857,7 @@ fn main() -> wry::Result<()> {
                 render(&bar, &tabs, active, &blocker);
                 sync_adblock_item(&adblock_item, &blocker, &tabs[active].url);
                 // Un onglet créé pendant la saisie passerait au-dessus de la liste.
-                if overlay {
+                if overlay > 0.0 {
                     raise(&bar);
                 }
             }
@@ -949,7 +961,7 @@ mod tests {
         let rows = suggestions("monde", google, &tabs, 1, &h, now);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0, "search");
-        assert_eq!(rows[0].1, "Rechercher « monde » avec Google");
+        assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "Google"));
         assert_eq!(rows[0].3, "https://www.google.com/search?q=monde");
         assert_eq!((rows[1].0, rows[1].1.as_str(), rows[1].2.as_str(), rows[1].3.as_str()), ("tab", "Le Monde", "lemonde.fr", "0"));
         assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
@@ -959,6 +971,12 @@ mod tests {
         assert_eq!((rows[0].0, rows[0].3.as_str()), ("go", "https://lemonde.fr"));
         assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
         assert!(suggestions("  ", google, &tabs, 0, &h, now).is_empty());
+
+        // Complétion en ligne : historique d'abord, sinon onglet ouvert ; rien pour une recherche.
+        assert_eq!(super::inline_completion("lem", &tabs, &h, now).as_deref(), Some("onde.fr"));
+        assert_eq!(super::inline_completion("news", &tabs, &h, now).as_deref(), Some(".example"));
+        assert_eq!(super::inline_completion("le m", &tabs, &h, now), None);
+        assert_eq!(super::inline_completion("lemonde.fr", &tabs, &h, now), None);
 
         // Titres de page échappés pour le JS.
         let js = suggest_js("a\"b", &[("hist", "</script>\"".into(), "x".into(), "u".into())], None);

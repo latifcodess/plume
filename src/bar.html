@@ -6,21 +6,19 @@
     /* --bg doit rester identique à bg_color() dans main.rs */
     --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
     --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
-    --field: #fff; --accent: #0a84ff; --menu: #fff; --shade: rgb(0 0 0 / .12);
+    --field: #fff; --accent: #0a84ff;
     --ease: 150ms ease;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
       --hover: rgb(255 255 255 / .05); --on: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .08);
-      --field: rgb(255 255 255 / .1); --menu: rgb(44 44 46); --shade: rgb(0 0 0 / .3);
+      --field: rgb(255 255 255 / .1);
     }
   }
   * { margin: 0; box-sizing: border-box; }
-  /* La webview fait 40 px, ou toute la fenêtre pendant la saisie (liste par-dessus la page) :
-     sous la barre, un voile léger laisse voir la page. Il ne doit pas être « transparent » :
-     WebKit peindrait alors son fond par défaut (opaque en mode sombre). */
-  html { height: 100%; overflow: hidden; background: var(--shade); } /* color-scheme: dark le rendrait opaque */
+  /* La webview fait 40 px, plus la hauteur de la liste de suggestions pendant la saisie. */
+  html { height: 100%; overflow: hidden; background: var(--bg); }
   body {
     height: 40px;
     display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
@@ -77,44 +75,45 @@
   button:hover { background: var(--hover); opacity: 1; }
   svg { stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; fill: none; }
 
-  /* Mode saisie : le champ remplace les onglets */
-  #url {
-    display: none; flex: 1; min-width: 0; height: 28px; padding: 0 12px; border: 0; border-radius: 7px; outline: none;
-    background: var(--field); color: var(--fg); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .08);
-    font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; cursor: text;
+  /* Mode saisie : le champ remplace les onglets. La complétion en ligne est dessinée derrière
+     l'input transparent : même boîte, même police, même marge, donc même position du texte. */
+  #field {
+    display: none; position: relative; flex: 1; min-width: 0; height: 28px; border-radius: 7px;
+    background: var(--field); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .08);
+    animation: in 150ms ease; cursor: text;
+  }
+  #url, #ghost {
+    position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 12px; border: 0; outline: none;
+    font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: none; color: var(--fg);
   }
   #url::placeholder { color: var(--muted); }
+  #ghost { display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
+  #typed { color: transparent; }
+  #rest { color: var(--muted); }
   html.edit #tabs, html.edit #new { display: none; }
-  html.edit #url { display: block; animation: in 150ms ease; }
+  html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
 
-  /* Suggestions : sous le champ, par-dessus la page légèrement assombrie */
-  #shade { display: none; position: fixed; inset: 40px 0 0; } /* reçoit les clics hors de la liste */
-  #list {
-    display: none; position: fixed; top: 44px; padding: 4px; border-radius: 10px;
-    background: var(--menu); box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / .18);
-    font-size: 13px; line-height: 1.3;
+  /* Suggestions : panneau uni collé sous la barre, de sa largeur, sans carte ni icône. */
+  #list { display: none; position: fixed; top: 40px; left: 0; right: 0; border-bottom: 1px solid var(--line); background: var(--bg); padding: 2px 0 4px; font-size: 13px; }
+  html.list #list { display: block; }
+  .s {
+    display: flex; align-items: baseline; gap: 6px; height: 28px; line-height: 28px;
+    padding: 0 16px 0 var(--x, 22px); white-space: nowrap;
   }
-  html.list #shade, html.list #list { display: block; }
-  .s { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; }
-  .s.sel { background: var(--on); }
-  .s svg { flex: none; color: var(--muted); }
-  .s .k { display: none; }
-  .s.search .k1, .s.go .k2, .s.tab .k3, .s.hist .k4 { display: block; }
-  .a { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .h, .b { flex: none; max-width: 40%; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .h:empty { display: none; }
-  .b { margin-left: auto; font-size: 12px; }
-  .s:not(.tab) .b { display: none; }
+  .s.sel { background: var(--hover); }
+  .p, .h { flex: none; color: var(--muted); }
+  .p:empty, .h:empty { display: none; }
+  .a { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .h { max-width: 40%; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
   mark { background: none; color: inherit; font-weight: 600; }
 </style></head>
 <body>
   <div id="tabs"></div>
-  <input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse">
+  <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
   <button id="new" title="Nouvel onglet (⌘T)"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
-  <div id="shade"></div>
   <div id="list"></div>
-  <template id="row"><div class="s"><svg class="k k1" width="14" height="14"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2l3.3 3.3"/></svg><svg class="k k2" width="14" height="14"><path d="M2 7h10M8 3l4 4-4 4"/></svg><svg class="k k3" width="14" height="14"><rect x="1.5" y="2.5" width="11" height="9" rx="2"/><path d="M1.5 5.5h11"/></svg><svg class="k k4" width="14" height="14"><circle cx="7" cy="7" r="5.25"/><path d="M7 4v3l2 1.5"/></svg><span class="a"></span><span class="h"></span><span class="b">Basculer vers l'onglet</span></div></template>
+  <template id="row"><div class="s"><span class="p"></span><span class="a"></span><span class="h"></span></div></template>
   <template id="tpl"><div class="t"><span class="l"></span><span class="d" title="Bloqueur désactivé sur ce site"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
 <script>
   const $ = id => document.getElementById(id), root = document.documentElement;
@@ -138,21 +137,18 @@
   };
   const newTab = () => { send('new'); edit(''); };
 
-  // Suggestions : calculées côté Rust (q:<texte>), reçues par suggest(). Pendant leur
-  // affichage, Rust agrandit la webview à toute la fenêtre (list:1) puis la remet à 40 px (list:0).
-  let rows = [], rowsFor = null, sel = 0, completion = '', shown = false;
+  // Suggestions : calculées côté Rust (q:<texte>), reçues par suggest(). La barre annonce la
+  // hauteur de la liste (list:<px>, 0 = fermée) : Rust agrandit la webview d'autant, pas plus.
+  let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0;
   const showList = on => {
-    if (on === shown) return;
     shown = on;
     root.classList.toggle('list', on);
-    send('list:' + (on ? 1 : 0));
+    const h = on ? Math.ceil(list.getBoundingClientRect().height) : 0;
+    if (h !== sentH) { sentH = h; send('list:' + h); }
   };
   const closeList = () => { rows = []; rowsFor = null; showList(false); };
-  const place = () => {
-    const r = url.getBoundingClientRect();
-    list.style.left = r.left + 'px';
-    list.style.width = r.width + 'px';
-  };
+  // Les lignes commencent à l'aplomb du texte du champ.
+  const place = () => list.style.setProperty('--x', url.getBoundingClientRect().left + 12 + 'px');
   window.addEventListener('resize', () => shown && place());
   const select = i => {
     sel = i;
@@ -173,50 +169,93 @@
       else el.append(part);
     }
   };
-  // suggest(texte, [[genre, titre, domaine, cible]…], complétion) : appelé par Rust.
+  const PREFIX = { go: 'Aller à', search: 'Rechercher', tab: "Basculer vers l'onglet", hist: '' };
+
+  // Complétion en ligne : texte tapé (invisible) + suite en gris derrière l'input. Rien n'est
+  // sélectionné dans le champ, donc rien ne peut être effacé par erreur.
+  let rest = '', restFor = null, dismissed = false, composing = false;
+  const ghosted = () => !!rest && restFor === url.value && !dismissed && !composing
+    && url.selectionStart === url.value.length && url.selectionEnd === url.value.length && url.scrollLeft === 0;
+  const ghost = () => {
+    const on = ghosted();
+    $('typed').textContent = on ? url.value : '';
+    $('rest').textContent = on ? rest : '';
+    return on;
+  };
+  document.addEventListener('selectionchange', ghost);
+  const accept = () => {
+    url.value += rest;
+    rest = ''; restFor = null;
+    url.setSelectionRange(url.value.length, url.value.length);
+    ghost(); query();
+  };
+
+  // suggest(texte, [[genre, titre, détail, cible]…], complétion) : appelé par Rust.
   window.suggest = (text, items, comp) => {
     if (!root.classList.contains('edit') || text !== url.value) return; // réponse périmée
-    rows = items; rowsFor = text; completion = comp;
+    rows = items; rowsFor = text; rest = comp; restFor = text;
+    ghost();
     list.textContent = '';
-    for (const [kind, title, host] of items) {
+    for (const [kind, title, detail] of items) {
       const r = rowTpl.cloneNode(true);
-      r.classList.add(kind);
-      highlight(r.querySelector('.a'), title, text);
-      highlight(r.querySelector('.h'), host, text);
+      r.querySelector('.p').textContent = PREFIX[kind] ?? '';
+      const typed = kind === 'tab' || kind === 'hist' ? text : ''; // le texte tapé lui-même n'est pas mis en gras
+      highlight(r.querySelector('.a'), title, typed);
+      highlight(r.querySelector('.h'), detail, typed);
       list.append(r);
     }
     select(0);
     place();
     showList(items.length > 0);
   };
-  const query = () => url.value.trim() ? send('q:' + url.value) : closeList();
+  const query = () => {
+    if (url.value.trim()) send('q:' + url.value);
+    else { rest = ''; ghost(); closeList(); } // texte vide : aucune liste
+  };
   const open = i => {
     const [kind, , , target] = rows[i];
     send(kind === 'tab' ? 'tab:' + target : 'go:' + target);
     url.blur();
   };
-  // Tab : complète l'adresse (domaine le plus visité qui commence par le texte), sinon
-  // reprend l'URL de la suggestion d'historique sélectionnée.
-  const complete = () => {
-    let target = rowsFor === url.value ? completion : '';
-    if (!target && rows[sel]?.[0] === 'hist') target = rows[sel][3];
-    if (target && target !== url.value) { url.value = target; query(); }
-  };
 
-  url.addEventListener('blur', () => { root.classList.remove('edit'); closeList(); });
-  url.addEventListener('input', query);
+  url.addEventListener('blur', () => { root.classList.remove('edit'); rest = ''; dismissed = false; ghost(); closeList(); });
+  url.addEventListener('compositionstart', () => { composing = true; ghost(); });
+  url.addEventListener('compositionend', () => { composing = false; ghost(); });
+  url.addEventListener('input', e => {
+    if (e.inputType?.startsWith('delete')) dismissed = true; // on efface : pas de complétion
+    else {
+      dismissed = false;
+      // La frappe suit la complétion : on l'avance tout de suite, sans attendre Rust.
+      const d = e.data ?? '';
+      if (d && restFor !== null && restFor + d === url.value && rest.slice(0, d.length).toLowerCase() === d.toLowerCase()) {
+        rest = rest.slice(d.length); restFor = url.value;
+      }
+    }
+    ghost();
+    query();
+  });
   url.addEventListener('keydown', e => {
-    if (e.isComposing) return;
-    const n = rows.length;
+    if (e.isComposing || composing) return;
+    const n = rows.length, g = ghosted();
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && shown) {
       e.preventDefault();
       select((sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
     } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (g && sel === 0) { send('go:' + url.value + rest); url.blur(); } // accepte et ouvre
       // Suggestions pas encore à jour et rien de choisi : on ouvre le texte tel quel.
-      if (shown && (sel > 0 || rowsFor === url.value)) open(sel);
+      else if (shown && (sel > 0 || rowsFor === url.value)) open(sel);
       else { send('go:' + url.value); url.blur(); }
     } else if (e.key === 'Escape') url.blur();
-    else if (e.key === 'Tab') { e.preventDefault(); complete(); }
+    else if (e.key === 'Tab' || (e.key === 'ArrowRight' && g)) {
+      e.preventDefault();
+      if (g) accept();
+      else if (e.key === 'Tab' && rows[sel]?.[0] === 'hist') { url.value = rows[sel][3]; query(); }
+    } else if (e.key === 'Backspace' && g) {
+      e.preventDefault(); // retire la suite grise, sans effacer de caractère tapé
+      dismissed = true;
+      ghost();
+    }
   });
   list.addEventListener('mousedown', e => e.preventDefault()); // garde le focus sur le champ
   list.addEventListener('mousemove', e => {
@@ -227,27 +266,11 @@
     const r = e.target.closest('.s');
     if (r) open([...list.children].indexOf(r));
   });
-  $('shade').addEventListener('mousedown', e => { e.preventDefault(); url.blur(); });
-
-  const index = t => [...tabs.children].indexOf(t);
-  tabs.addEventListener('mousedown', e => {
-    const t = e.target.closest('.t');
-    if (e.button !== 0 || !t || e.target.closest('.x')) return;
-    if (t.classList.contains('on')) { e.preventDefault(); edit(); } // garde le focus sur le champ
-    else send('tab:' + index(t));
-  });
-  tabs.addEventListener('click', e => {
-    if (e.target.closest('.x')) send('close:' + index(e.target.closest('.t')));
-  });
-  tabs.addEventListener('auxclick', e => {
-    const t = e.target.closest('.t');
-    if (e.button === 1 && t) send('close:' + index(t));
-  });
   $('new').addEventListener('click', newTab);
 
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
   document.addEventListener('mousedown', e => {
-    if (e.button !== 0 || e.target.closest('input, button, .t, #list, #shade')) return;
+    if (e.button !== 0 || e.target.closest('input, button, .t, #field, #list')) return;
     send(e.detail === 2 ? 'zoom' : 'drag');
   });
 

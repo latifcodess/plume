@@ -206,30 +206,44 @@ impl History {
         scored.into_iter().map(|(_, e)| e).collect()
     }
 
-    /// Complétion d'adresse pour Tab : l'hôte (ou le début d'URL, si le texte contient « / »)
-    /// le plus fréquenté qui commence par le texte tapé.
+    /// Complétion en ligne : l'adresse (voir `complete_url`) de l'entrée la plus fréquentée
+    /// qui commence par le texte tapé.
     pub fn complete(&self, typed: &str, now: u64) -> Option<String> {
-        let typed = typed.trim().to_ascii_lowercase();
-        let typed = typed.strip_prefix("https://").or_else(|| typed.strip_prefix("http://")).unwrap_or(&typed);
-        let typed = typed.strip_prefix("www.").unwrap_or(typed);
-        if typed.is_empty() || typed.contains(' ') {
-            return None;
-        }
+        let key = completion_key(typed)?;
         self.entries
             .iter()
-            .filter_map(|e| {
-                let candidate = if typed.contains('/') {
-                    let rest = e.lc_url.split_once("://")?.1;
-                    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-                    rest.starts_with(typed).then(|| rest.to_owned())
-                } else {
-                    e.host.starts_with(typed).then(|| e.host.clone())
-                }?;
-                Some((e.frecency(now), candidate))
-            })
+            .filter_map(|e| Some((e.frecency(now), complete_url(&e.lc_url, &key)?)))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, c)| c)
     }
+}
+
+/// Texte tapé sous la forme comparée par la complétion : minuscules, sans « https:// » ni
+/// « www. ». `None` s'il est vide ou contient un espace (c'est alors une recherche).
+pub fn completion_key(typed: &str) -> Option<String> {
+    if typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let typed = typed.to_ascii_lowercase();
+    let typed = typed.strip_prefix("https://").or_else(|| typed.strip_prefix("http://")).unwrap_or(&typed);
+    let typed = typed.strip_prefix("www.").unwrap_or(typed);
+    (!typed.is_empty()).then(|| typed.to_owned())
+}
+
+/// Complète `key` (voir `completion_key`) avec l'URL `lc_url` (en minuscules) : jusqu'à la fin
+/// du domaine, ou, si `key` contient déjà un « / », jusqu'à la fin du segment de chemin en
+/// cours. `None` si l'URL ne commence pas par `key` ou s'il n'y a rien à ajouter.
+pub fn complete_url(lc_url: &str, key: &str) -> Option<String> {
+    let rest = lc_url.split_once("://")?.1;
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let tail = rest.strip_prefix(key)?;
+    let end = if key.contains('/') {
+        // jusqu'au prochain « / » inclus, ou avant « ? » / « # »
+        tail.find(['/', '?', '#']).map_or(tail.len(), |i| i + usize::from(tail[i..].starts_with('/')))
+    } else {
+        tail.find(['/', '?', '#']).unwrap_or(tail.len())
+    };
+    (end > 0).then(|| format!("{key}{}", &tail[..end]))
 }
 
 /// `w` apparaît en début de mot dans `text`.
@@ -289,9 +303,23 @@ mod tests {
         assert_eq!(urls("20 min"), ["https://www.20min.ch/fr"]);
         assert!(urls("introuvable").is_empty());
         assert_eq!(h.complete("lem", now).as_deref(), Some("lemonde.fr"));
+        assert_eq!(h.complete("HTTPS://www.LEM", now).as_deref(), Some("lemonde.fr"));
         assert_eq!(h.complete("www.20", now).as_deref(), Some("20min.ch"));
         assert_eq!(h.complete("20min.ch/f", now).as_deref(), Some("20min.ch/fr"));
+        assert_eq!(h.complete("lemonde.fr", now), None); // rien à ajouter
         assert_eq!(h.complete("le monde", now), None);
+        assert_eq!(h.complete("lem ", now), None);
+    }
+
+    #[test]
+    fn completion_stops_at_domain_or_segment() {
+        let url = "https://www.lemonde.fr/international/article/2026/12/11/x.html?ref=a";
+        assert_eq!(complete_url(url, "lem").as_deref(), Some("lemonde.fr"));
+        assert_eq!(complete_url(url, "lemonde.fr/").as_deref(), Some("lemonde.fr/international/"));
+        assert_eq!(complete_url(url, "lemonde.fr/international/article/2026/12/11/x").as_deref(),
+            Some("lemonde.fr/international/article/2026/12/11/x.html"));
+        assert_eq!(complete_url("http://localhost:8080/a", "local").as_deref(), Some("localhost:8080"));
+        assert_eq!(complete_url(url, "monde"), None);
     }
 
     #[test]

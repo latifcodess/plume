@@ -20,10 +20,13 @@ Fichier `config.txt`, une option par ligne (`clé = valeur`, lignes `#` ignorée
 
 ## Historique et suggestions
 
-Pendant la saisie dans la barre, une liste s'affiche par-dessus la page : rechercher le texte
-(ou aller à l'adresse tapée), les onglets ouverts qui correspondent, puis l'historique classé par
-fréquence et récence. ↑/↓ pour choisir, Entrée pour ouvrir, Tab pour compléter l'adresse,
-Échap ou un clic à côté pour fermer.
+Pendant la saisie, le champ complète en gris le domaine le plus visité qui commence par le texte
+tapé (« lem » → « lemonde.fr ») : Tab ou → l'accepte, Entrée l'accepte et l'ouvre, Backspace le
+retire. Pas de complétion pour une recherche (texte avec espace).
+
+Sous la barre, une liste par-dessus le haut de la page : rechercher le texte (ou aller à l'adresse
+tapée), les onglets ouverts qui correspondent, puis l'historique classé par fréquence et récence.
+↑/↓ pour choisir, Entrée pour ouvrir, Échap ou un clic sur la page pour fermer.
 
 L'historique (pages http/https visitées, sans les pages de résultats des moteurs de recherche) est
 un fichier texte, `history.txt`, dans le dossier de données de Plume
