@@ -533,6 +533,34 @@ fn suggest_js(text: &str, rows: &[Suggestion], completion: Option<&str>) -> Stri
     format!("suggest({},[{}],{})", js_str(text), rows.join(","), js_str(completion.unwrap_or("")))
 }
 
+/// Double-clic sur une zone vide de la barre, comme sur une barre de titre macOS : suit le
+/// réglage « Double-cliquer sur la barre de titre d'une fenêtre pour » (relu à chaque fois).
+/// `zoom:` bascule entre la taille agrandie et la taille précédente.
+#[cfg(target_os = "macos")]
+fn title_bar_double_click(window: &Window) {
+    use objc2_app_kit::NSWindow;
+    use objc2_foundation::{NSString, NSUserDefaults};
+    use tao::platform::macos::WindowExtMacOS;
+
+    let Some(ns_window) = (unsafe { window.ns_window().cast::<NSWindow>().as_ref() }) else { return };
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let action = defaults.stringForKey(&NSString::from_str("AppleActionOnDoubleClick"));
+    match action.map(|a| a.to_string()).as_deref() {
+        Some("Minimize") => ns_window.miniaturize(None),
+        Some("None") => {}
+        Some(_) => ns_window.zoom(None), // « Maximize » (Zoom) ou « Fill » (Remplir)
+        // Réglage jamais modifié : ancienne clé, sinon Zoom (défaut du système).
+        None if defaults.boolForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick")) => ns_window.miniaturize(None),
+        None => ns_window.zoom(None),
+    }
+}
+
+/// Ailleurs : bascule agrandie / taille précédente.
+#[cfg(not(target_os = "macos"))]
+fn title_bar_double_click(window: &Window) {
+    window.set_maximized(!window.is_maximized());
+}
+
 /// Remet la barre au premier plan : créée avant les pages, elle est sinon dessous, et la
 /// liste de suggestions serait cachée. macOS : tri des sous-vues de la vue de contenu
 /// (sans retirer la vue, donc sans perdre le focus clavier) ; Windows : SetWindowPos(HWND_TOP)
@@ -741,7 +769,7 @@ fn main() -> wry::Result<()> {
                         return;
                     }
                     Msg::Zoom => {
-                        window.set_maximized(!window.is_maximized());
+                        title_bar_double_click(&window);
                         return;
                     }
                     Msg::Query(text) => {
