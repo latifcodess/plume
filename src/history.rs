@@ -46,7 +46,8 @@ impl Entry {
         (self.visits as f32).sqrt() * (0.25 + 1.0 / (1.0 + age_h / 72.0))
     }
 
-    /// Hôte sans « www. » (pour l'affichage et la complétion).
+    /// Hôte sans « www. ».
+    #[cfg(test)]
     pub fn host(&self) -> &str {
         &self.host
     }

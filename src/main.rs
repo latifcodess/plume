@@ -460,17 +460,22 @@ fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &R
     true
 }
 
-/// Domaine affiché sous une suggestion (sans « www. »), ou l'URL si elle n'en a pas.
-fn display_host(url: &str) -> String {
-    match adblock::host(url) {
-        Some(h) => h.strip_prefix("www.").map_or(h.clone(), str::to_owned),
-        None => url.to_owned(),
+/// URL affichée dans les suggestions : sans « https:// », « http:// » ni « www. », et sans le
+/// « / » final d'une page d'accueil (« https://www.lemonde.fr/ » → « lemonde.fr »).
+fn display_url(url: &str) -> String {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    match rest.split_once('/') {
+        Some((host, "")) => host.to_owned(),
+        _ => rest.to_owned(),
     }
 }
 
-/// Ligne de suggestion : (genre, titre, détail en gris, cible). Genres : « go », « search » et
-/// « hist » (cible = URL à ouvrir), « tab » (cible = indice de l'onglet). La barre ajoute
-/// devant « Aller à », « Rechercher » ou « Basculer vers l'onglet » selon le genre.
+/// Ligne de suggestion : (genre, texte principal, info en gris, cible).
+/// - « go » : adresse tapée, sans info ; cible = URL.
+/// - « search » : texte tapé, info = nom du moteur ; cible = URL de recherche.
+/// - « tab » et « hist » : URL sans schéma ni « www. », info = titre ; cible = indice de
+///   l'onglet (tab) ou URL (hist).
 type Suggestion = (&'static str, String, String, String);
 
 /// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
@@ -482,7 +487,8 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         return out;
     }
     if is_address(text) {
-        out.push(("go", text.into(), String::new(), normalize(text, search)));
+        let url = normalize(text, search);
+        out.push(("go", display_url(&url), String::new(), url));
     }
     // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
     let query = format!("{search}{}", urlencoding::encode(text));
@@ -497,18 +503,14 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         let hay = format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase());
         if i != active && !is_newtab(&t.url) && words.iter().all(|w| hay.contains(w.as_str())) {
             open.push(&t.url);
-            let host = display_host(&t.url);
-            let title = if t.title.is_empty() { host.clone() } else { t.title.clone() };
-            out.push(("tab", title, host, i.to_string()));
+            out.push(("tab", display_url(&t.url), t.title.clone(), i.to_string()));
         }
     }
 
     let room = MAX_SUGGESTIONS.saturating_sub(out.len());
     let found = history.search(text, room + open.len(), now);
     for e in found.into_iter().filter(|e| !open.contains(&e.url.as_str())).take(room) {
-        let host = if e.host().is_empty() { e.url.clone() } else { e.host().to_owned() };
-        let title = if e.title.is_empty() { host.clone() } else { e.title.clone() };
-        out.push(("hist", title, host, e.url.clone()));
+        out.push(("hist", display_url(&e.url), e.title.clone(), e.url.clone()));
     }
     out
 }
@@ -618,8 +620,10 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     let loading = join(&|t| t.loading.to_string());
     let unloaded = join(&|t| t.view.is_none().to_string());
     let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url)).to_string());
+    // Onglet actif vide : les suggestions s'affichent dans la page, sinon en îlot flottant.
+    let blank = tabs.get(active).is_some_and(|t| is_newtab(&t.url));
     let _ = bar.evaluate_script(&format!(
-        "render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}], [{excepted}])"
+        "render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}], [{excepted}], {blank})"
     ));
 }
 
@@ -991,12 +995,12 @@ mod tests {
         assert_eq!(rows[0].0, "search");
         assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "Google"));
         assert_eq!(rows[0].3, "https://www.google.com/search?q=monde");
-        assert_eq!((rows[1].0, rows[1].1.as_str(), rows[1].2.as_str(), rows[1].3.as_str()), ("tab", "Le Monde", "lemonde.fr", "0"));
+        assert_eq!((rows[1].0, rows[1].1.as_str(), rows[1].2.as_str(), rows[1].3.as_str()), ("tab", "lemonde.fr", "Le Monde", "0"));
         assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
 
         // Adresse : « Aller à » en premier, la recherche reste proposée.
         let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &h, now);
-        assert_eq!((rows[0].0, rows[0].3.as_str()), ("go", "https://lemonde.fr"));
+        assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].3.as_str()), ("go", "lemonde.fr", "https://lemonde.fr"));
         assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
         assert!(suggestions("  ", google, &tabs, 0, &h, now).is_empty());
 
@@ -1009,6 +1013,16 @@ mod tests {
         // Titres de page échappés pour le JS.
         let js = suggest_js("a\"b", &[("hist", "</script>\"".into(), "x".into(), "u".into())], None);
         assert_eq!(js, r#"suggest("a\"b",[["hist","</script>\"","x","u"]],"")"#);
+    }
+
+    #[test]
+    fn display_urls() {
+        use super::display_url;
+        assert_eq!(display_url("https://www.lemonde.fr/"), "lemonde.fr");
+        assert_eq!(display_url("http://example.com"), "example.com");
+        assert_eq!(display_url("https://www.20min.ch/fr/"), "20min.ch/fr/");
+        assert_eq!(display_url("https://a.b/x?q=1"), "a.b/x?q=1");
+        assert_eq!(display_url("file:///tmp/a.html"), "file:///tmp/a.html");
     }
 
     #[test]
