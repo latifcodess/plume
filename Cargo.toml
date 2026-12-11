@@ -17,7 +17,7 @@ block2 = "0.6"
 # Décompression de la liste de blocage (déjà tirée par muda → png).
 miniz_oxide = "0.8"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSString", "NSURL", "NSUserDefaults"] }
 # Barre au premier plan pendant la saisie (NSView) et double-clic sur la barre (NSWindow) :
 # déjà tiré par wry et muda.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
@@ -27,6 +27,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 # Barre au premier plan pendant la saisie (SetWindowPos) : même crate que wry.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# Événement HistoryChanged (flèches précédent/suivant après pushState) : même version que wry.
+webview2-com = "0.39"
 
 [build-dependencies]
 # Compression de la liste de blocage dans build.rs (même crate que ci-dessus).

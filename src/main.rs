@@ -3,6 +3,7 @@ mod config;
 mod guard;
 mod history;
 mod settings;
+mod watch;
 
 use std::{
     borrow::Cow,
@@ -83,6 +84,9 @@ enum Msg {
     Action(Action),
     /// La barre a fini de charger : elle attend son apparence et ses onglets.
     BarReady,
+    /// Historique de l'onglet `id` changé sans chargement possible (pushState, précédent…) :
+    /// flèches et URL à mettre à jour.
+    History(u32),
     /// La barre ouvre son menu ⋯ (ou le rafraîchit) ; `true` = ouvert au clavier.
     MenuState(bool),
     /// Menu fermé au clavier : le focus revient à la page.
@@ -101,6 +105,8 @@ struct Tab {
     view: Option<WebView>,
     /// Qui peut ouvrir une page plume:// dans cet onglet (recréée avec le webview).
     guard: Rc<Guard>,
+    /// Observation de l'historique du webview (retirée avec lui).
+    watch: Option<watch::Watch>,
     url: String,
     title: String,
     /// Le titre a changé depuis le début du chargement (sinon c'est celui de la page précédente).
@@ -113,11 +119,12 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(id: u32, (view, guard): (WebView, Rc<Guard>), url: &str) -> Self {
+    fn new(id: u32, (view, guard, watch): (WebView, Rc<Guard>, Option<watch::Watch>), url: &str) -> Self {
         Tab {
             id,
             view: Some(view),
             guard,
+            watch,
             url: url.into(),
             title: String::new(),
             fresh_title: false,
@@ -541,7 +548,7 @@ fn load(tab: &Tab, url: &str) {
 }
 
 /// Crée le webview d'un onglet. `private` : onglet d'une fenêtre privée (stockage non persistant).
-fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, private: Option<&Private>) -> wry::Result<(WebView, Rc<Guard>)> {
+fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, private: Option<&Private>) -> wry::Result<(WebView, Rc<Guard>, Option<watch::Watch>)> {
     let (w, h) = logical_size(window);
     let proxy = &app.proxy;
     let (p, pt, ps, pn) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
@@ -629,7 +636,8 @@ fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, private: Option<&
     };
     let view = view.build_as_child(window)?;
     hook.bind(&view);
-    Ok((view, guard))
+    let watch = watch::watch(&view, proxy, id);
+    Ok((view, guard, watch))
 }
 
 fn hide(tab: &Tab) {
@@ -651,12 +659,13 @@ fn show(tab: &mut Tab, window: &Window, app: &Shared, private: Option<&Private>)
 fn wake(tab: &mut Tab, window: &Window, app: &Shared, private: Option<&Private>) -> bool {
     if tab.view.is_none() {
         match open_tab(window, app, tab.id, &tab.url, private) {
-            Ok((view, guard)) => {
+            Ok((view, guard, watch)) => {
                 if tab.zoom != 1.0 {
                     let _ = view.zoom(tab.zoom);
                 }
                 tab.view = Some(view);
                 tab.guard = guard;
+                tab.watch = watch;
                 tab.loading = true;
             }
             Err(e) => {
@@ -1205,6 +1214,7 @@ impl App {
             let idle = w.tabs.iter().map(|t| (t.view.is_some(), t.last_active));
             let unloaded = tabs_to_unload(idle, w.active, now, after);
             for &i in &unloaded {
+                w.tabs[i].watch = None; // avant le webview qu'elle observe
                 w.tabs[i].view = None;
                 w.tabs[i].loading = false;
             }
@@ -1588,6 +1598,15 @@ impl App {
                     }
                 }
             }
+            Msg::History(id) => {
+                // L'URL suit pushState ; render() relit canGoBack/canGoForward.
+                if let Some((w, i)) = self.find_tab(id) {
+                    let tab = &mut self.wins[w].tabs[i];
+                    if let Some(url) = tab.view.as_ref().and_then(|v| v.url().ok()).filter(|u| !u.is_empty()) {
+                        tab.url = url;
+                    }
+                }
+            }
             Msg::Title(id, title) => {
                 if let Some((w, i)) = self.find_tab(id) {
                     let private = self.wins[w].private.is_some();
@@ -1864,6 +1883,7 @@ tab-align = center", &Config::default());
             id: 0,
             view: None,
             guard: Default::default(),
+            watch: None,
             url: url.into(),
             title: title.into(),
             fresh_title: true,
