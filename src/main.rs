@@ -893,7 +893,8 @@ impl Win {
         let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay, bar_h));
         for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
             let _ = view.set_bounds(content_rect(w, h, bar_h));
-        }
+        }        // La barre borne la hauteur de son menu sur celle de la fenêtre.
+        let _ = self.bar.evaluate_script(&format!("winHeight({h})"));
     }
 
     /// Ouvre `url` dans un nouvel onglet, qui devient l'onglet actif.
@@ -1448,6 +1449,7 @@ impl App {
             Msg::BarReady => {
                 let w = &mut self.wins[t];
                 let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
+                w.relayout(self.cfg.bar_height); // hauteur de la fenêtre pour la barre
                 if w.private.is_some() {
                     let _ = w.bar.evaluate_script("document.documentElement.classList.add('private')");
                 }

@@ -135,12 +135,16 @@
 
   /* Menu ⋯ : îlot sous le bouton, même mécanisme et même style que les suggestions. */
   #menu {
-    display: none; position: fixed; top: calc(var(--bar-h) + 6px); right: 8px; width: 290px; max-height: calc(100vh - var(--bar-h) - 30px);
-    overflow-y: auto; padding: 6px; background: var(--bg); color: var(--fg); font-size: calc(var(--font-size) + 1px);
+    /* Hauteur max. d'après la FENÊTRE (--win-h, envoyée par Rust), pas 100vh : la webview de
+       la barre ne fait que la hauteur de la barre tant que le menu n'est pas ouvert. */
+    display: none; position: fixed; top: calc(var(--bar-h) + 6px); right: var(--mr, 8px); width: 280px;
+    max-height: calc(var(--win-h, 100000px) - var(--bar-h) - 24px);
+    overflow-y: auto; scrollbar-width: none; padding: 6px; background: var(--bg); color: var(--fg); font-size: calc(var(--font-size) + 1px);
     border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
   @media (prefers-color-scheme: dark) { #menu { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
   html.menu #menu { display: block; }
+  #menu::-webkit-scrollbar { display: none; } /* défile si la fenêtre est trop basse, sans barre */
   #menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
   #menu button {
     width: auto; height: 30px; opacity: 1; color: var(--fg); font: inherit; border-radius: 6px; text-align: left;
@@ -197,7 +201,9 @@
   const barHeight = () => { BAR = parseFloat(getComputedStyle(root).getPropertyValue('--bar-h')) || 40; };
 
   // style(css) : apparence de config.txt (variables, couleurs par thème), appelé par Rust.
-  window.style = css => { $('user').textContent = css; barHeight(); if (shown) place(); };
+  window.style = css => { $('user').textContent = css; barHeight(); if (shown) place(); sync(); };
+  // winHeight(px) : hauteur de la fenêtre (Rust, à chaque redimensionnement).
+  window.winHeight = h => { root.style.setProperty('--win-h', h + 'px'); sync(); };
 
   // notice(texte, erreur) : petit message à droite de la barre, effacé après quelques secondes.
   let noteTimer = 0;
@@ -233,13 +239,25 @@
   let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0, menuOpen = false;
   const SHADOW = 18; // place pour l'ombre sous l'îlot
   // Hauteur à ajouter à la barre : suggestions et/ou menu ⋯ (0 = rien d'ouvert).
-  const sync = () => {
+  // Mesuré après rendu (requestAnimationFrame), et à chaque changement de taille du menu ou des
+  // suggestions (ResizeObserver) : sous-liste des moteurs, zoom, nouvelles lignes…
+  let syncing = 0;
+  const sync = () => { cancelAnimationFrame(syncing); syncing = requestAnimationFrame(measure); };
+  const measure = () => {
     let bottom = BAR;
     if (shown) bottom = Math.max(bottom, list.getBoundingClientRect().bottom + (root.classList.contains('blank') ? 0 : SHADOW));
-    if (menuOpen) bottom = Math.max(bottom, $('menu').getBoundingClientRect().bottom + SHADOW);
+    // Hauteur complète du menu (scrollHeight), bornée par la fenêtre : jamais coupé par la webview.
+    if (menuOpen) {
+      const m = $('menu'), top = m.getBoundingClientRect().top;
+      const max = parseFloat(getComputedStyle(m).maxHeight) || Infinity;
+      bottom = Math.max(bottom, top + Math.min(m.scrollHeight + 2, max) + SHADOW);
+    }
     const h = Math.ceil(bottom) - BAR;
     if (h !== sentH) { sentH = h; send('list:' + h); }
   };
+  const resized = new ResizeObserver(sync);
+  resized.observe($('menu'));
+  resized.observe(list);
   const showList = on => {
     shown = on;
     root.classList.toggle('list', on);
@@ -454,6 +472,9 @@
       item('Recharger la configuration', k.reload_config, act('act:reload_config')),
       el('hr'),
       item('À propos de Plume', '', act('about')));
+    // Sous le bouton ⋯, aligné sur son bord droit (à défaut, à 8 px du bord de la fenêtre).
+    const more = $('more').getBoundingClientRect();
+    menuEl.style.setProperty('--mr', (more.width ? Math.max(8, innerWidth - more.right) : 8) + 'px');
     menuOpen = true;
     root.classList.add('menu');
     $('more').classList.add('on');
