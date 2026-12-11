@@ -37,7 +37,9 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 | `bar-height` | hauteur de la barre, en px (32 à 64) | `40` |
 | `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) | `220` |
 | `tab-align` | `left`, `center` | `left` |
-| `show-new-tab-button` | `true`, `false` | `true` |
+| `show-new-tab-button` | `true`, `false` : bouton « + » | `true` |
+| `show-settings-button` | `true`, `false` : bouton réglages (engrenage) | `true` |
+| `show-menu-button` | `true`, `false` : bouton menu (⋯) | `true` |
 | `newtab-text` | texte au centre de la page nouvel onglet ; vide = rien | `Plume` |
 | `suggestions-max` | nombre maximal de suggestions (1 à 20) | `8` |
 
@@ -85,6 +87,17 @@ suivants dans le menu « Autres raccourcis ».
 | `back`, `forward` | `cmd+[`, `cmd+]` | `ctrl+[`, `ctrl+]` |
 | `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
 | `open_menu` | aucun | aucun |
+
+## Menu ⋯
+
+À droite de la barre, après le « + » : un bouton réglages (ouvre `plume://settings`) et un bouton
+menu (⋯, ou l'action `open_menu`). Le menu s'affiche par-dessus la page comme l'îlot des
+suggestions et se ferme avec Échap ou un clic à côté ; ↑/↓ et Entrée pour le parcourir au clavier.
+Il propose : nouvel onglet, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
+moteur de recherche, historique, thème (système, clair, sombre), réglages, ouvrir ou recharger le
+fichier de configuration, et « À propos de Plume ». Chaque ligne affiche son raccourci actuel
+(d'après les `keybind`). Les deux boutons se masquent avec `show-settings-button` et
+`show-menu-button`.
 
 ## Navigation privée
 

@@ -13,6 +13,16 @@ pub enum ThemePref {
     Dark,
 }
 
+impl ThemePref {
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+}
+
 /// Couleurs choisies pour un thème (`None` = couleur intégrée).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Palette {
@@ -198,6 +208,8 @@ pub struct Config {
     pub tab_max_width: f64,
     pub tab_center: bool,
     pub show_new_tab_button: bool,
+    pub show_settings_button: bool,
+    pub show_menu_button: bool,
     pub newtab_text: String,
     pub suggestions_max: usize,
     /// Nom d'un moteur de ENGINES, ou « custom » (search_url).
@@ -228,6 +240,8 @@ impl Default for Config {
             tab_max_width: 220.0,
             tab_center: false,
             show_new_tab_button: true,
+            show_settings_button: true,
+            show_menu_button: true,
             newtab_text: "Plume".into(),
             suggestions_max: 8,
             search: "google".into(),
@@ -267,6 +281,8 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Apparence", "tab-max-width", "220", "Largeur maximale d'un onglet, en px (80 à 600)."),
     ("Apparence", "tab-align", "left", "Onglets alignés à gauche (left) ou centrés (center)."),
     ("Apparence", "show-new-tab-button", "true", "Bouton « + » dans la barre (true ou false)."),
+    ("Apparence", "show-settings-button", "true", "Bouton réglages (engrenage) dans la barre (true ou false)."),
+    ("Apparence", "show-menu-button", "true", "Bouton menu (⋯) dans la barre (true ou false)."),
     ("Apparence", "newtab-text", "Plume", "Texte au centre de la page nouvel onglet ; vide = rien."),
     ("Apparence", "suggestions-max", "8", "Nombre maximal de suggestions sous la barre (1 à 20)."),
     ("Navigation", "search", "google", "Moteur : google, duckduckgo, brave, startpage, ecosia ou custom."),
@@ -368,6 +384,8 @@ impl Config {
                 }
             }
             "show-new-tab-button" => self.show_new_tab_button = parse_bool(v)?,
+            "show-settings-button" => self.show_settings_button = parse_bool(v)?,
+            "show-menu-button" => self.show_menu_button = parse_bool(v)?,
             "newtab-text" => {
                 if v.chars().count() > 200 || v.chars().any(char::is_control) {
                     return Err("texte d'une ligne de 200 caractères au plus attendu".into());
@@ -427,6 +445,8 @@ impl Config {
             "tab-max-width" => self.tab_max_width = prev.tab_max_width,
             "tab-align" => self.tab_center = prev.tab_center,
             "show-new-tab-button" => self.show_new_tab_button = prev.show_new_tab_button,
+            "show-settings-button" => self.show_settings_button = prev.show_settings_button,
+            "show-menu-button" => self.show_menu_button = prev.show_menu_button,
             "newtab-text" => self.newtab_text = prev.newtab_text.clone(),
             "suggestions-max" => self.suggestions_max = prev.suggestions_max,
             "search" => self.search = prev.search.clone(),
@@ -539,7 +559,6 @@ pub fn default_config_text() -> String {
 }
 
 /// Raccourci tel qu'affiché dans un menu : « ⇧⌘N » sur macOS, « Ctrl+Shift+N » ailleurs.
-#[cfg_attr(not(test), allow(dead_code))] // pour le menu de la barre
 pub fn display_accel(a: &Accelerator) -> String {
     let key = match a.key() {
         Code::Comma => ",".into(),

@@ -25,7 +25,7 @@
   /* Îlot : autour de lui, la page doit rester visible. Un fond « transparent » ne suffit pas :
      WebKit peint alors le fond par défaut du document, opaque en mode sombre. Un fond non nul
      mais invisible (alpha 1/255) garde la vue réellement transparente, en clair comme en sombre. */
-  html.list:not(.blank) { background: rgb(128 128 128 / .004); }
+  html.list:not(.blank), html.menu { background: rgb(128 128 128 / .004); }
   body {
     height: var(--bar-h);
     display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
@@ -106,7 +106,8 @@
   #ghost { display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
   #typed { color: transparent; }
   #rest { color: var(--muted); }
-  html.edit #tabs, html.edit #new, html.edit #note { display: none; }
+  html.edit #tabs, html.edit #new, html.edit #gear, html.edit #more, html.edit #note { display: none; }
+  #more.on { background: var(--on); opacity: 1; }
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
 
@@ -132,6 +133,37 @@
   .h:empty { display: none; }
   mark { background: none; color: inherit; font-weight: 500; }
 
+  /* Menu ⋯ : îlot sous le bouton, même mécanisme et même style que les suggestions. */
+  #menu {
+    display: none; position: fixed; top: calc(var(--bar-h) + 6px); right: 8px; width: 290px; max-height: calc(100vh - var(--bar-h) - 30px);
+    overflow-y: auto; padding: 6px; background: var(--bg); color: var(--fg); font-size: calc(var(--font-size) + 1px);
+    border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
+  }
+  @media (prefers-color-scheme: dark) { #menu { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
+  html.menu #menu { display: block; }
+  #menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
+  #menu button {
+    width: auto; height: 30px; opacity: 1; color: var(--fg); font: inherit; border-radius: 6px; text-align: left;
+  }
+  #menu button:hover { background: none; }
+  #menu button.sel { background: var(--hover); }
+  .mi { display: flex !important; align-items: center; gap: 10px; width: 100% !important; padding: 0 10px; }
+  .mi .ml { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mi .mk { color: var(--muted); font-size: calc(var(--font-size)); }
+  .mi.sub { padding-left: 28px; }
+  .mi .ck { width: 12px; color: var(--accent); }
+  .mrow { display: flex; align-items: center; height: 32px; padding: 0 4px 0 10px; gap: 2px; }
+  .mrow .ml { flex: 1; }
+  .mrow button { padding: 0 9px; color: var(--fg); }
+  .mrow button.cur { background: var(--on); }
+  .mrow .pct { min-width: 54px; text-align: center !important; font-variant-numeric: tabular-nums; }
+  /* Interrupteur, comme dans les réglages */
+  .sw { flex: none; position: relative; width: 26px; height: 16px; border-radius: 8px; background: var(--on); box-shadow: inset 0 0 0 1px var(--line); }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform var(--ease); }
+  .sw.on { background: var(--accent); }
+  .sw.on::after { transform: translateX(10px); }
+  .mi:disabled { opacity: .4; }
+
   /* Message discret (configuration rechargée, valeur invalide) : à droite, dans la barre. */
   #note {
     display: none; flex: 0 1 auto; min-width: 0; max-width: 45%; height: 22px; padding: 0 10px; border-radius: 11px;
@@ -148,7 +180,10 @@
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
   <div id="note" title="Cliquer pour fermer"><span></span></div>
   <button id="new" title="Nouvel onglet"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
+  <button id="gear" title="Réglages"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="2"/><path d="M7 1.2v1.6M7 11.2v1.6M1.2 7h1.6M11.2 7h1.6M2.9 2.9l1.1 1.1M10 10l1.1 1.1M2.9 11.1L4 10M10 4l1.1-1.1"/><circle cx="7" cy="7" r="4.1"/></svg></button>
+  <button id="more" title="Menu"><svg width="14" height="14"><circle cx="3" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="11" cy="7" r=".9" fill="currentColor"/></svg></button>
   <div id="list"></div>
+  <div id="menu" role="menu"></div>
   <template id="row"><div class="s"><span class="i"><svg class="i1" width="14" height="14"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2l3.3 3.3"/></svg><svg class="i2" width="14" height="14"><rect x="1.5" y="2.5" width="11" height="9" rx="2"/><path d="M1.5 5.5h11"/></svg></span><span class="a"></span><span class="h"></span></div></template>
   <template id="tpl"><div class="t"><span class="l"></span><span class="d" title="Bloqueur désactivé sur ce site"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
 <script>
@@ -195,14 +230,20 @@
 
   // Suggestions : calculées côté Rust (q:<texte>), reçues par suggest(). La barre annonce de
   // combien s'agrandir (list:<px>, 0 = fermée) : Rust agrandit la webview d'autant, pas plus.
-  let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0;
+  let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0, menuOpen = false;
   const SHADOW = 18; // place pour l'ombre sous l'îlot
+  // Hauteur à ajouter à la barre : suggestions et/ou menu ⋯ (0 = rien d'ouvert).
+  const sync = () => {
+    let bottom = BAR;
+    if (shown) bottom = Math.max(bottom, list.getBoundingClientRect().bottom + (root.classList.contains('blank') ? 0 : SHADOW));
+    if (menuOpen) bottom = Math.max(bottom, $('menu').getBoundingClientRect().bottom + SHADOW);
+    const h = Math.ceil(bottom) - BAR;
+    if (h !== sentH) { sentH = h; send('list:' + h); }
+  };
   const showList = on => {
     shown = on;
     root.classList.toggle('list', on);
-    const bottom = list.getBoundingClientRect().bottom;
-    const h = on ? Math.ceil(bottom) - BAR + (root.classList.contains('blank') ? 0 : SHADOW) : 0;
-    if (h !== sentH) { sentH = h; send('list:' + h); }
+    sync();
   };
   const closeList = () => { rows = []; rowsFor = null; showList(false); };
   // Onglet vide : texte des lignes à l'aplomb du texte du champ. Îlot : aligné sur le champ,
@@ -349,18 +390,109 @@
     if (e.button === 1 && t) send('close:' + index(t));
   });
   $('new').addEventListener('click', newTab);
+  $('gear').addEventListener('click', () => send('act:open_settings'));
+
+  // Menu ⋯ : contenu envoyé par Rust (menu(état, clavier)), actions renvoyées par IPC :
+  // act:<action>, set:<réglage> (moteur, historique, thème), about. Texte brut uniquement.
+  const menuEl = $('menu');
+  let msel = -1, engineOpen = false, last = null;
+  const items = () => [...menuEl.querySelectorAll('button')];
+  const mselect = i => { msel = i; items().forEach((b, j) => b.classList.toggle('sel', j === i)); items()[i]?.scrollIntoView({ block: 'nearest' }); };
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const closeMenu = (refocus = false) => {
+    if (!menuOpen) return;
+    menuOpen = false; engineOpen = false; msel = -1;
+    root.classList.remove('menu');
+    $('more').classList.remove('on');
+    sync();
+    if (refocus) send('page');
+  };
+  // Une ligne : libellé, et à droite le raccourci en gris ou un interrupteur.
+  const item = (label, right, run, opts = {}) => {
+    const b = el('button', 'mi' + (opts.sub ? ' sub' : ''));
+    if (opts.check !== undefined) b.append(el('span', 'ck', opts.check ? '✓' : ''));
+    b.append(el('span', 'ml', label));
+    if (typeof right === 'boolean') b.append(el('span', 'sw' + (right ? ' on' : '')));
+    else if (right) b.append(el('span', 'mk', right));
+    b.disabled = !!opts.disabled;
+    b.addEventListener('click', run);
+    return b;
+  };
+  // Commande qui ferme le menu ; réglage qui le garde ouvert et le rafraîchit.
+  const act = m => () => { closeMenu(); send(m); };
+  const keep = m => () => { send(m); send('menu'); };
+  window.menu = (s, keyboard) => {
+    last = s;
+    const k = s.keys, pick = msel;
+    if (root.classList.contains('edit')) url.blur();
+    menuEl.textContent = '';
+    menuEl.append(
+      item('Nouvel onglet', k.new_tab, () => { closeMenu(); newTab(); }),
+      item('Nouvelle fenêtre privée', k.new_private_window, act('act:new_private_window')),
+      el('hr'));
+    const zoom = el('div', 'mrow');
+    const zb = (text, title, m, cls = '') => { const b = el('button', cls, text); b.title = title; b.addEventListener('click', keep(m)); return b; };
+    zoom.append(el('span', 'ml', 'Zoom'),
+      zb('−', 'Zoom arrière ' + k.zoom_out, 'act:zoom_out'),
+      zb(s.zoom + ' %', 'Taille réelle ' + k.zoom_reset, 'act:zoom_reset', 'pct'),
+      zb('+', 'Zoom avant ' + k.zoom_in, 'act:zoom_in'));
+    menuEl.append(zoom,
+      item('Bloqueur sur ce site' + (k.toggle_adblock_site ? ' (' + k.toggle_adblock_site + ')' : ''), s.adblock && s.site,
+        keep('act:toggle_adblock_site'), { disabled: !s.adblock }));
+    const current = s.engines.find(e => e[0] === s.search)?.[1] ?? '';
+    menuEl.append(item('Moteur de recherche', current + (engineOpen ? ' ▾' : ' ▸'), () => { engineOpen = !engineOpen; window.menu(last, false); }));
+    if (engineOpen) for (const [name, label] of s.engines)
+      menuEl.append(item(label, '', keep('set:search:' + name), { sub: true, check: name === s.search }));
+    menuEl.append(item(s.private ? 'Historique (rien en fenêtre privée)' : 'Historique', s.history, keep('set:history:' + (s.history ? 'off' : 'on'))));
+    const theme = el('div', 'mrow');
+    theme.append(el('span', 'ml', 'Thème'));
+    for (const [name, label] of [['system', 'Système'], ['light', 'Clair'], ['dark', 'Sombre']])
+      theme.append(zb(label, 'Thème ' + label.toLowerCase(), 'set:theme:' + name, name === s.theme ? 'cur' : ''));
+    menuEl.append(theme, el('hr'),
+      item('Réglages…', k.open_settings, act('act:open_settings')),
+      item('Ouvrir le fichier de configuration', '', act('set:open-config')),
+      item('Recharger la configuration', k.reload_config, act('act:reload_config')),
+      el('hr'),
+      item('À propos de Plume', '', act('about')));
+    menuOpen = true;
+    root.classList.add('menu');
+    $('more').classList.add('on');
+    if (keyboard) mselect(0); else if (pick >= 0) mselect(Math.min(pick, items().length - 1));
+    sync();
+  };
+  $('more').addEventListener('click', () => menuOpen ? closeMenu() : send('menu'));
+  menuEl.addEventListener('mousedown', e => e.preventDefault()); // pas de focus volé au clavier
+  menuEl.addEventListener('mousemove', e => { const b = e.target.closest('button'); if (b) mselect(items().indexOf(b)); });
+  // Clavier : ↑/↓ pour choisir, Entrée pour activer, Échap pour fermer.
+  document.addEventListener('keydown', e => {
+    if (!menuOpen) return;
+    const n = items().length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      mselect(msel < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (msel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      items()[msel]?.click();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeMenu(true);
+    }
+  });
+  window.addEventListener('blur', () => closeMenu());
 
   // Zone vide de la barre (sa hauteur, hors éléments interactifs).
-  const empty = e => e.clientY < BAR && !e.target.closest('input, button, .t, #field, #list, #note');
+  const empty = e => e.clientY < BAR && !e.target.closest('input, button, .t, #field, #list, #note, #menu');
   // L'icône de fenêtre privée fait partie de la zone vide (déplacer la fenêtre).
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
   document.addEventListener('mousedown', e => {
     if (e.button !== 0 || !empty(e)) return;
     send(e.detail === 2 ? 'zoom' : 'drag');
   });
-  // Sous la barre, hors des suggestions (marges de l'îlot) : un clic ferme la saisie.
+  // Sous la barre, hors des suggestions et du menu (marges de l'îlot) : un clic ferme la saisie
+  // et le menu. Dans la barre, tout clic hors du menu et de son bouton le ferme aussi.
   document.addEventListener('mousedown', e => {
-    if (e.clientY >= BAR && !e.target.closest('#list')) { e.preventDefault(); url.blur(); }
+    if (e.clientY >= BAR && !e.target.closest('#list, #menu')) { e.preventDefault(); url.blur(); closeMenu(); }
+    else if (menuOpen && !e.target.closest('#menu, #more')) closeMenu();
   });
   // Clic molette dans le vide de la barre : nouvel onglet (comme ⌘T). Sur un onglet, il le
   // ferme (handler des onglets). mousedown bloqué : pas de défilement automatique.

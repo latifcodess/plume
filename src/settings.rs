@@ -11,6 +11,8 @@ pub enum Setting {
     Search(String),
     Adblock(bool),
     History(bool),
+    /// Thème : system, light ou dark (menu de la barre).
+    Theme(String),
     /// Délai de déchargement des onglets, en minutes (0 = jamais).
     UnloadAfter(u64),
     /// Retire un site des exceptions du bloqueur.
@@ -38,6 +40,7 @@ pub fn parse(body: &str) -> Option<Setting> {
         "search" if arg == "custom" || crate::ENGINES.iter().any(|e| e.0 == arg) => Setting::Search(arg.into()),
         "adblock" => Setting::Adblock(on(arg)?),
         "history" => Setting::History(on(arg)?),
+        "theme" if matches!(arg, "system" | "light" | "dark") => Setting::Theme(arg.into()),
         "unload" => Setting::UnloadAfter(arg.parse().ok().filter(|m| *m <= MAX_UNLOAD_MIN)?),
         "unallow" if !arg.is_empty() => Setting::Unallow(arg.into()),
         "clear-history" if arg.is_empty() => Setting::ClearHistory,
@@ -73,20 +76,27 @@ pub struct State<'a> {
     pub allowed: Vec<String>,
 }
 
-/// Appel `load({...})` pour la page de réglages (chaînes échappées par js_str).
-pub fn state_js(s: &State) -> String {
+/// Moteurs proposés, `[nom,libellé],…` : ceux de ENGINES, plus le moteur personnalisé s'il y
+/// a une search-url.
+pub fn engines_js(search_url: &str) -> String {
     use crate::js_str;
     let mut engines: Vec<String> =
         crate::ENGINES.iter().map(|e| format!("[{},{}]", js_str(e.0), js_str(e.1))).collect();
-    if !s.search_url.is_empty() {
-        let host = crate::adblock::host(s.search_url).unwrap_or_default();
+    if !search_url.is_empty() {
+        let host = crate::adblock::host(search_url).unwrap_or_default();
         engines.push(format!("[\"custom\",{}]", js_str(&format!("Personnalisé ({host})"))));
     }
+    engines.join(",")
+}
+
+/// Appel `load({...})` pour la page de réglages (chaînes échappées par js_str).
+pub fn state_js(s: &State) -> String {
+    use crate::js_str;
     let allowed: Vec<String> = s.allowed.iter().map(|d| js_str(d)).collect();
     format!(
         "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{}}})",
         js_str(s.search),
-        engines.join(","),
+        engines_js(s.search_url),
         s.adblock,
         cfg!(target_os = "macos"),
         s.history,
@@ -137,6 +147,8 @@ mod tests {
         assert_eq!(parse("adblock:off"), Some(Setting::Adblock(false)));
         assert_eq!(parse("history:on"), Some(Setting::History(true)));
         assert_eq!(parse("history:yes"), None);
+        assert_eq!(parse("theme:dark"), Some(Setting::Theme("dark".into())));
+        assert_eq!(parse("theme:rose"), None);
         assert_eq!(parse("unload:0"), Some(Setting::UnloadAfter(0)));
         assert_eq!(parse("unload:-1"), None);
         assert_eq!(parse("unload:99999999"), None);

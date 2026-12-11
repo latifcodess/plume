@@ -83,6 +83,11 @@ enum Msg {
     Action(Action),
     /// La barre a fini de charger : elle attend son apparence et ses onglets.
     BarReady,
+    /// La barre ouvre son menu ⋯ (ou le rafraîchit) ; `true` = ouvert au clavier.
+    MenuState(bool),
+    /// Menu fermé au clavier : le focus revient à la page.
+    FocusPage,
+    About,
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -190,8 +195,10 @@ fn appearance_css(c: &Config) -> String {
             let _ = write!(css, "@media (prefers-color-scheme: {scheme}){{:root{{{v}}}}}");
         }
     }
-    if !c.show_new_tab_button {
-        css.push_str("#new{display:none}");
+    for (shown, id) in [(c.show_new_tab_button, "new"), (c.show_settings_button, "gear"), (c.show_menu_button, "more")] {
+        if !shown {
+            let _ = write!(css, "#{id}{{display:none}}");
+        }
     }
     css
 }
@@ -342,6 +349,12 @@ fn parse_ipc(body: &str) -> Option<Msg> {
         _ if body == "drag" => Msg::Drag,
         _ if body == "zoom" => Msg::Zoom,
         _ if body == "ready" => Msg::BarReady,
+        // Menu ⋯ de la barre.
+        Some(("act", name)) => Msg::Action(Action::parse(name)?),
+        Some(("set", setting)) => Msg::Settings(settings::parse(setting)?),
+        _ if body == "menu" => Msg::MenuState(false),
+        _ if body == "page" => Msg::FocusPage,
+        _ if body == "about" => Msg::About,
         _ => return None,
     })
 }
@@ -1310,6 +1323,7 @@ impl App {
             Setting::Search(name) => self.write_config("search", &name), // prochaine recherche
             Setting::Adblock(on) => self.write_config("adblock", bool_str(on)),
             Setting::History(on) => self.write_config("history", bool_str(on)),
+            Setting::Theme(name) => self.write_config("theme", &name),
             Setting::UnloadAfter(min) => self.write_config("unload-after", &min.to_string()), // prochaine vérification
             Setting::Unallow(domain) => {
                 self.shared.blocker.unallow(&domain); // prochain chargement
@@ -1327,6 +1341,41 @@ impl App {
             }
             Setting::ReloadConfig => self.reload_config(true),
         }
+    }
+
+    /// Appel `menu(état, clavier)` : contenu du menu ⋯ de la barre de la fenêtre `t`.
+    fn menu_js(&self, t: usize, keyboard: bool) -> String {
+        let w = &self.wins[t];
+        let tab = &w.tabs[w.active];
+        let blocker = &self.shared.blocker;
+        let keys: Vec<String> = [
+            Action::NewTab,
+            Action::NewPrivateWindow,
+            Action::ZoomIn,
+            Action::ZoomOut,
+            Action::ZoomReset,
+            Action::ToggleAdblockSite,
+            Action::OpenSettings,
+            Action::ReloadConfig,
+        ]
+        .iter()
+        .map(|a| {
+            let shown = self.cfg.keybind(*a).map(|k| config::display_accel(&k.accel)).unwrap_or_default();
+            format!("{}:{}", js_str(&a.name()), js_str(&shown))
+        })
+        .collect();
+        format!(
+            "menu({{keys:{{{}}},zoom:{},adblock:{},site:{},engines:[{}],search:{},history:{},theme:{},private:{}}},{keyboard})",
+            keys.join(","),
+            (tab.zoom * 100.0).round(),
+            blocker.active() && adblock::host(&tab.url).is_some(),
+            !blocker.excepted(&tab.url, w.temp()),
+            settings::engines_js(&self.cfg.search_url),
+            js_str(&self.cfg.search),
+            self.cfg.history,
+            js_str(self.cfg.theme.name()),
+            w.private.is_some(),
+        )
     }
 
     /// Action du menu ou d'un raccourci, pour la fenêtre `t`.
@@ -1366,8 +1415,11 @@ impl App {
                 }
             }
             Action::NewPrivateWindow => self.want_private += 1,
-            // Menu de la barre : partie suivante.
-            Action::OpenMenu => {}
+            Action::OpenMenu => {
+                let bar = &self.wins[t].bar;
+                let _ = bar.focus();
+                let _ = bar.evaluate_script(&self.menu_js(t, true));
+            }
         }
     }
 
@@ -1377,6 +1429,22 @@ impl App {
         let blocker = self.shared.blocker.clone();
         match msg {
             Msg::Action(a) => return self.action(t, a),
+            Msg::MenuState(keyboard) => {
+                let _ = self.wins[t].bar.evaluate_script(&self.menu_js(t, keyboard));
+                return;
+            }
+            Msg::FocusPage => {
+                let w = &self.wins[t];
+                if let Some(view) = &w.tabs[w.active].view {
+                    let _ = view.focus();
+                }
+                return;
+            }
+            Msg::About => {
+                let text = format!("Plume {} : navigateur ultra-léger en Rust (tao + wry)", env!("CARGO_PKG_VERSION"));
+                self.wins[t].notice(&text, false);
+                return;
+            }
             Msg::BarReady => {
                 let w = &mut self.wins[t];
                 let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
@@ -1708,6 +1776,18 @@ mod tests {
         assert!(super::is_search_url("https://kagi.com/search?q=x&r=fr", custom));
         assert!(super::is_search_url("https://duckduckgo.com/?q=x", custom));
         assert!(!super::records("https://kagi.com/search?q=x", custom));
+    }
+
+    #[test]
+    fn bar_menu_messages() {
+        use super::{Action, Msg, parse_ipc, settings::Setting};
+        assert!(matches!(parse_ipc("act:zoom_in"), Some(Msg::Action(Action::ZoomIn))));
+        assert!(matches!(parse_ipc("act:new_private_window"), Some(Msg::Action(Action::NewPrivateWindow))));
+        assert!(parse_ipc("act:rm -rf").is_none());
+        assert!(matches!(parse_ipc("set:theme:dark"), Some(Msg::Settings(Setting::Theme(t))) if t == "dark"));
+        assert!(matches!(parse_ipc("set:search:ecosia"), Some(Msg::Settings(Setting::Search(_)))));
+        assert!(parse_ipc("set:theme:rose").is_none());
+        assert!(matches!(parse_ipc("menu"), Some(Msg::MenuState(false))));
     }
 
     #[test]
