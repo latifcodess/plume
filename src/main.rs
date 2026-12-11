@@ -20,8 +20,8 @@ use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::{
     event::{Event, StartCause, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Theme, Window, WindowBuilder},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{Theme, Window, WindowBuilder, WindowId},
 };
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
@@ -47,9 +47,9 @@ const MAX_TAB_SUGGESTIONS: usize = 3;
 enum Msg {
     Navigate(String),
     NewTab,
-    /// Lien ouvert dans une nouvelle fenêtre par une page (target=_blank, window.open) :
-    /// ouvert dans un nouvel onglet.
-    OpenTab(String),
+    /// Lien ouvert dans une nouvelle fenêtre par la page de l'onglet `id` (target=_blank,
+    /// window.open) : ouvert dans un nouvel onglet de la même fenêtre.
+    OpenTab(u32, String),
     CloseTab,
     CloseAt(usize),
     Switch(usize),
@@ -74,6 +74,11 @@ enum Msg {
     /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
     Settings(settings::Setting),
 }
+
+/// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
+/// (menu, raccourci) c'est la fenêtre active ; les messages d'onglet portent l'id de l'onglet.
+struct Ev(Option<WindowId>, Msg);
+type Proxy = EventLoopProxy<Ev>;
 
 struct Tab {
     id: u32,
@@ -422,7 +427,7 @@ fn load(tab: &Tab, url: &str) {
 
 fn open_tab(
     window: &Window,
-    proxy: &EventLoopProxy<Msg>,
+    proxy: &Proxy,
     blocker: &Rc<Blocker>,
     id: u32,
     url: &str,
@@ -457,7 +462,7 @@ fn open_tab(
         // target=_blank, window.open : nouvel onglet, sauf vers une page interne.
         .with_new_window_req_handler(move |dest, _| {
             if !guard::is_internal(&dest) {
-                let _ = pn.send_event(Msg::OpenTab(dest));
+                let _ = pn.send_event(Ev(None, Msg::OpenTab(id, dest)));
             } else {
                 eprintln!("plume: ouverture de {dest} dans une nouvelle fenêtre refusée");
             }
@@ -468,7 +473,7 @@ fn open_tab(
         // Builds de debug : pages inspectables depuis Safari (menu Développement › Plume).
         .with_devtools(cfg!(debug_assertions))
         .with_on_page_load_handler(move |ev, url| {
-            let _ = p.send_event(match ev {
+            let _ = p.send_event(Ev(None, match ev {
                 PageLoadEvent::Started => {
                     // Page validée : elle est désormais l'origine des navigations de l'onglet.
                     load_guard.committed(&url);
@@ -477,10 +482,10 @@ fn open_tab(
                     Msg::Started(id, url)
                 }
                 PageLoadEvent::Finished => Msg::Loaded(id, url),
-            });
+            }));
         })
         .with_document_title_changed_handler(move |title| {
-            let _ = pt.send_event(Msg::Title(id, title));
+            let _ = pt.send_event(Ev(None, Msg::Title(id, title)));
         })
         // Seule la page plume://settings peut lire ou modifier les réglages : tout message venant
         // d'un autre document (site web, cadre intégré…) est ignoré.
@@ -489,7 +494,7 @@ fn open_tab(
                 return;
             }
             if let Some(s) = settings::parse(req.body()) {
-                let _ = ps.send_event(Msg::Settings(s));
+                let _ = ps.send_event(Ev(None, Msg::Settings(s)));
             }
         })
         .build_as_child(window)?;
@@ -504,7 +509,7 @@ fn hide(tab: &Tab) {
 }
 
 /// Affiche un onglet, en recréant son webview s'il était déchargé.
-fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &Rc<Blocker>) {
+fn show(tab: &mut Tab, window: &Window, proxy: &Proxy, blocker: &Rc<Blocker>) {
     if wake(tab, window, proxy, blocker)
         && let Some(view) = &tab.view
     {
@@ -513,7 +518,7 @@ fn show(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &R
 }
 
 /// Recrée le webview d'un onglet déchargé (il apparaît visible). `false` si la création échoue.
-fn wake(tab: &mut Tab, window: &Window, proxy: &EventLoopProxy<Msg>, blocker: &Rc<Blocker>) -> bool {
+fn wake(tab: &mut Tab, window: &Window, proxy: &Proxy, blocker: &Rc<Blocker>) -> bool {
     if tab.view.is_none() {
         match open_tab(window, proxy, blocker, tab.id, &tab.url) {
             Ok((view, guard)) => {
@@ -682,10 +687,10 @@ fn raise(bar: &WebView) {
 fn raise(_: &WebView) {}
 
 /// Lance le chargement des listes du bloqueur (sans effet s'il est désactivé ou déjà lancé).
-fn start_blocker(blocker: &Rc<Blocker>, proxy: &EventLoopProxy<Msg>) {
+fn start_blocker(blocker: &Rc<Blocker>, proxy: &Proxy) {
     let p = proxy.clone();
     blocker.start(move || {
-        let _ = p.send_event(Msg::AdblockReady);
+        let _ = p.send_event(Ev(None, Msg::AdblockReady));
     });
 }
 
@@ -719,22 +724,84 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     ));
 }
 
-fn main() -> wry::Result<()> {
-    let config_dir = config_dir();
-    let config = config_dir
-        .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("config.txt")).ok())
-        .unwrap_or_default();
-    let mut search = search_engine(&config);
-    let mut unload = unload_after(&config);
-    let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
-    let allowlist = adblock::Allowlist::load(config_dir.map(|d| d.join("allowlist.txt")));
-    let mut adblock_on = adblock_enabled(&config);
-    let blocker = Blocker::new(adblock_on, allowlist);
-    let mut record = history_enabled(&config);
-    let mut history = History::load(data_dir().map(|d| d.join("history.txt")));
-    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
+/// Une fenêtre de navigation : sa barre et ses onglets.
+struct Win {
+    window: Window,
+    bar: WebView,
+    tabs: Vec<Tab>,
+    active: usize,
+    /// Hauteur de la liste de suggestions (0 = fermée).
+    overlay: f64,
+    fullscreen: bool,
+}
+
+impl Win {
+    fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    fn render(&self, blocker: &Blocker) {
+        render(&self.bar, &self.tabs, self.active, blocker);
+    }
+
+    /// Barre et pages recalées sur la taille de la fenêtre.
+    fn relayout(&self) {
+        let (w, h) = logical_size(&self.window);
+        let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay));
+        for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+            let _ = view.set_bounds(content_rect(w, h));
+        }
+    }
+
+    /// Ouvre `url` dans un nouvel onglet, qui devient l'onglet actif.
+    fn open(&mut self, app: &Shared, id: u32, url: &str) -> bool {
+        match open_tab(&self.window, &app.proxy, &app.blocker, id, url) {
+            Ok(view) => {
+                hide(&self.tabs[self.active]);
+                self.tabs.push(Tab::new(id, view, url));
+                self.active = self.tabs.len() - 1;
+                true
+            }
+            Err(e) => {
+                eprintln!("plume: impossible d'ouvrir un onglet : {e}");
+                false
+            }
+        }
+    }
+
+    /// Bascule sur l'onglet `i` (recréé s'il était déchargé ; si ça échoue, on reste où on est).
+    fn switch(&mut self, app: &Shared, i: usize) {
+        if i < self.tabs.len() && i != self.active && wake(&mut self.tabs[i], &self.window, &app.proxy, &app.blocker) {
+            hide(&self.tabs[self.active]);
+            self.active = i;
+            self.tabs[i].last_active = Instant::now();
+            show(&mut self.tabs[i], &self.window, &app.proxy, &app.blocker);
+        }
+    }
+
+    /// Ferme l'onglet `i` (jamais le dernier).
+    fn close(&mut self, app: &Shared, i: usize) {
+        if i >= self.tabs.len() || self.tabs.len() < 2 {
+            return;
+        }
+        self.tabs.remove(i); // drop = webview détruit, RAM libérée
+        if i < self.active {
+            self.active -= 1; // même onglet actif, décalé d'un cran
+        } else if i == self.active {
+            self.active = self.active.min(self.tabs.len() - 1);
+            show(&mut self.tabs[self.active], &self.window, &app.proxy, &app.blocker);
+        }
+    }
+}
+
+/// Ce dont les fenêtres ont besoin pour créer des onglets.
+struct Shared {
+    proxy: Proxy,
+    blocker: Rc<Blocker>,
+}
+
+/// Crée une fenêtre avec sa barre et un premier onglet sur `url`.
+fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, id: u32, url: &str) -> wry::Result<Win> {
     let builder = WindowBuilder::new()
         .with_title("Plume")
         .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
@@ -747,11 +814,11 @@ fn main() -> wry::Result<()> {
         .with_fullsize_content_view(true)
         .with_title_hidden(true)
         .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14.0, 18.0));
-    let window = builder.build(&event_loop).expect("window");
+    let window = builder.build(target).expect("fenêtre");
     window.set_background_color(Some(bg_color(window.theme())));
 
     let (w, _) = logical_size(&window);
-    let p = proxy.clone();
+    let (p, wid) = (app.proxy.clone(), window.id());
     let bar = WebViewBuilder::new()
         .with_html(include_str!("bar.html"))
         .with_bounds(bar_rect(w))
@@ -764,12 +831,11 @@ fn main() -> wry::Result<()> {
         })
         .with_ipc_handler(move |req| {
             if let Some(msg) = parse_ipc(req.body()) {
-                let _ = p.send_event(msg);
+                let _ = p.send_event(Ev(Some(wid), msg));
             }
         })
         .build_as_child(&window)?;
 
-    let (menu, adblock_item) = build_menu();
     #[cfg(target_os = "windows")]
     {
         use tao::platform::windows::WindowExtWindows;
@@ -780,7 +846,302 @@ fn main() -> wry::Result<()> {
         use tao::platform::unix::WindowExtUnix;
         let _ = menu.init_for_gtk_window(window.gtk_window(), window.default_vbox());
     }
-    let p = proxy.clone();
+    #[cfg(target_os = "macos")]
+    let _ = menu; // menu de l'application, installé une fois pour toutes
+
+    let first = open_tab(&window, &app.proxy, &app.blocker, id, url)?;
+    let win = Win { window, bar, tabs: vec![Tab::new(id, first, url)], active: 0, overlay: 0.0, fullscreen: false };
+    win.window.set_visible(true);
+    Ok(win)
+}
+
+/// État de Plume : fenêtres, réglages, historique.
+struct App {
+    shared: Shared,
+    wins: Vec<Win>,
+    /// Fenêtre au premier plan : cible du menu et des raccourcis.
+    focused: Option<WindowId>,
+    next_id: u32,
+    search: &'static str,
+    unload: Option<Duration>,
+    adblock_on: bool,
+    record: bool,
+    config_path: Option<PathBuf>,
+    history: History,
+    /// Menu natif : gardé en vie (macOS : menu de l'application ; ailleurs, installé sur chaque
+    /// fenêtre créée).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    menu: Menu,
+    adblock_item: MenuItem,
+    next_check: Instant,
+    flush_at: Option<Instant>,
+}
+
+impl App {
+    /// Fenêtre visée : celle de la barre qui a parlé, sinon la fenêtre au premier plan.
+    fn target(&self, win: Option<WindowId>) -> Option<usize> {
+        let id = win.or(self.focused);
+        self.wins.iter().position(|w| Some(w.id()) == id).or((!self.wins.is_empty()).then_some(0))
+    }
+
+    /// Fenêtre et indice de l'onglet `id`.
+    fn find_tab(&mut self, id: u32) -> Option<(usize, usize)> {
+        self.wins.iter().enumerate().find_map(|(w, win)| win.tabs.iter().position(|t| t.id == id).map(|i| (w, i)))
+    }
+
+    fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn render_all(&self) {
+        for w in &self.wins {
+            w.render(&self.shared.blocker);
+        }
+    }
+
+    /// Item « bloqueur sur ce site » du menu, d'après l'onglet actif de la fenêtre au premier plan.
+    fn sync_menu(&self) {
+        if let Some(w) = self.target(None).map(|i| &self.wins[i]) {
+            sync_adblock_item(&self.adblock_item, &self.shared.blocker, &w.tabs[w.active].url);
+        }
+    }
+
+    /// Déchargement : drop des webviews inactifs, on ne garde que l'URL et le titre.
+    fn unload_idle(&mut self, now: Instant) {
+        let Some(after) = self.unload else { return };
+        if now < self.next_check {
+            return;
+        }
+        self.next_check = now + UNLOAD_CHECK;
+        for w in &mut self.wins {
+            let idle = w.tabs.iter().map(|t| (t.view.is_some(), t.last_active));
+            let unloaded = tabs_to_unload(idle, w.active, now, after);
+            for &i in &unloaded {
+                w.tabs[i].view = None;
+                w.tabs[i].loading = false;
+            }
+            if !unloaded.is_empty() {
+                w.render(&self.shared.blocker);
+            }
+        }
+    }
+
+    fn settings_state(&self) -> settings::State<'_> {
+        settings::State {
+            search: self.search,
+            adblock: self.adblock_on,
+            history: self.record,
+            entries: self.history.len(),
+            unload_min: self.unload.map_or(0, |d| d.as_secs() / 60),
+            allowed: self.shared.blocker.allowed(),
+        }
+    }
+
+    fn send_settings(&self) {
+        let state = self.settings_state();
+        for w in &self.wins {
+            send_settings(&w.tabs, &state);
+        }
+    }
+
+    /// Ouvre plume://settings, ou bascule sur l'onglet qui l'affiche déjà (dans n'importe quelle
+    /// fenêtre, alors mise au premier plan).
+    fn open_settings(&mut self, target: usize) {
+        let found = self.wins.iter().enumerate().find_map(|(w, win)| {
+            win.tabs.iter().position(|t| local_page(&t.url) == Some("settings")).map(|i| (w, i))
+        });
+        match found {
+            Some((w, i)) => {
+                self.wins[w].switch(&self.shared, i);
+                if w != target {
+                    self.wins[w].window.set_focus();
+                }
+            }
+            None => {
+                let id = self.new_id();
+                self.wins[target].open(&self.shared, id, SETTINGS);
+            }
+        }
+    }
+
+    fn apply_setting(&mut self, setting: settings::Setting) {
+        use settings::Setting;
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        let path = self.config_path.as_deref();
+        let blocker = &self.shared.blocker;
+        match setting {
+            Setting::Get => {}
+            Setting::Search(name) => {
+                if let Some(e) = ENGINES.iter().find(|e| e.0 == name) {
+                    self.search = e.2; // prochaine recherche
+                    settings::save_config(path, "search", e.0);
+                }
+            }
+            Setting::Adblock(on) => {
+                self.adblock_on = on;
+                blocker.set_enabled(on);
+                start_blocker(blocker, &self.shared.proxy); // première activation
+                // Listes mises ou retirées tout de suite ; effet au prochain chargement.
+                for t in self.wins.iter().flat_map(|w| &w.tabs) {
+                    if let Some(view) = &t.view {
+                        blocker.apply(view, &t.url);
+                    }
+                }
+                settings::save_config(path, "adblock", on_off(on));
+            }
+            Setting::History(on) => {
+                self.record = on;
+                settings::save_config(path, "history", on_off(on));
+            }
+            Setting::UnloadAfter(min) => {
+                self.unload = (min > 0).then(|| Duration::from_secs(min * 60)); // prochaine vérification
+                settings::save_config(path, "unload_after", &min.to_string());
+            }
+            Setting::Unallow(domain) => blocker.unallow(&domain), // prochain chargement
+            Setting::ClearHistory => self.history.clear(),
+        }
+        self.send_settings();
+    }
+
+    /// Traite un message ; `target` = fenêtre visée (barre émettrice ou premier plan).
+    fn handle(&mut self, win: Option<WindowId>, msg: Msg) {
+        let Some(t) = self.target(win) else { return };
+        let blocker = self.shared.blocker.clone();
+        match msg {
+            Msg::Drag => {
+                let _ = self.wins[t].window.drag_window();
+                return;
+            }
+            Msg::Zoom => {
+                title_bar_double_click(&self.wins[t].window);
+                return;
+            }
+            Msg::Query(text) => {
+                let w = &self.wins[t];
+                let now = history::now();
+                let rows = suggestions(&text, self.search, &w.tabs, w.active, &self.history, now);
+                let completion = inline_completion(&text, &w.tabs, &self.history, now);
+                let _ = w.bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
+                return;
+            }
+            Msg::Overlay(list) => {
+                let w = &mut self.wins[t];
+                w.overlay = list;
+                let (width, h) = logical_size(&w.window);
+                let _ = w.bar.set_bounds(bar_bounds(width, h, list));
+                if list > 0.0 {
+                    raise(&w.bar);
+                }
+                return;
+            }
+            Msg::Edit(clear) => {
+                let bar = &self.wins[t].bar;
+                let _ = bar.focus();
+                let _ = bar.evaluate_script(if clear { "edit('')" } else { "edit()" });
+                return;
+            }
+            Msg::AdblockReady => {
+                for t in self.wins.iter().flat_map(|w| &w.tabs) {
+                    if let Some(view) = &t.view {
+                        blocker.apply(view, &t.url);
+                    }
+                }
+            }
+            Msg::ToggleAdblock => {
+                let w = &self.wins[t];
+                let tab = &w.tabs[w.active];
+                if blocker.active()
+                    && blocker.toggle(&tab.url).is_some()
+                    && let Some(view) = &tab.view
+                {
+                    blocker.apply(view, &tab.url);
+                    let _ = view.reload();
+                }
+            }
+            Msg::Navigate(input) => {
+                let url = normalize(&input, self.search);
+                // load_url ne réécrit pas les protocoles personnalisés sous Windows.
+                #[cfg(target_os = "windows")]
+                let url = match url.strip_prefix("plume://") {
+                    Some(rest) => format!("http://plume.{rest}"),
+                    None => url,
+                };
+                let w = &mut self.wins[t];
+                load(&w.tabs[w.active], &url);
+                w.tabs[w.active].url = url;
+            }
+            Msg::NewTab => {
+                let id = self.new_id();
+                self.wins[t].open(&self.shared, id, NEWTAB);
+            }
+            Msg::OpenTab(from, url) => {
+                if let Some((w, _)) = self.find_tab(from) {
+                    let id = self.new_id();
+                    self.wins[w].open(&self.shared, id, &url);
+                }
+            }
+            Msg::CloseTab => {
+                let w = &mut self.wins[t];
+                let i = w.active;
+                w.close(&self.shared, i);
+            }
+            Msg::CloseAt(i) => self.wins[t].close(&self.shared, i),
+            Msg::Switch(i) => self.wins[t].switch(&self.shared, i),
+            Msg::OpenSettings => self.open_settings(t),
+            Msg::Settings(setting) => self.apply_setting(setting),
+            Msg::Started(id, url) => {
+                if let Some((w, i)) = self.find_tab(id) {
+                    let tab = &mut self.wins[w].tabs[i];
+                    tab.url = url;
+                    tab.loading = true;
+                    tab.fresh_title = false;
+                }
+            }
+            Msg::Loaded(id, url) => {
+                if let Some((w, i)) = self.find_tab(id) {
+                    let tab = &mut self.wins[w].tabs[i];
+                    tab.url = url;
+                    tab.loading = false;
+                    if self.record && records(&tab.url) {
+                        let title = if tab.fresh_title { tab.title.as_str() } else { "" };
+                        self.history.visit(&tab.url, title, history::now());
+                    }
+                }
+            }
+            Msg::Title(id, title) => {
+                if let Some((w, i)) = self.find_tab(id) {
+                    let tab = &mut self.wins[w].tabs[i];
+                    tab.title = title;
+                    tab.fresh_title = true;
+                    if self.record {
+                        self.history.set_title(&tab.url, &tab.title);
+                    }
+                }
+            }
+        }
+        self.render_all();
+        self.sync_menu();
+        // Un onglet créé pendant la saisie passerait au-dessus de la liste.
+        for w in self.wins.iter().filter(|w| w.overlay > 0.0) {
+            raise(&w.bar);
+        }
+    }
+}
+
+fn main() -> wry::Result<()> {
+    let config_dir = config_dir();
+    let config = config_dir
+        .as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join("config.txt")).ok())
+        .unwrap_or_default();
+    let allowlist = adblock::Allowlist::load(config_dir.as_ref().map(|d| d.join("allowlist.txt")));
+    let adblock_on = adblock_enabled(&config);
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let shared = Shared { proxy: event_loop.create_proxy(), blocker: Blocker::new(adblock_on, allowlist) };
+
+    let (menu, adblock_item) = build_menu();
+    let p = shared.proxy.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
         let msgs = match e.id.as_ref() {
             "new" => vec![Msg::NewTab, Msg::Edit(true)],
@@ -790,278 +1151,85 @@ fn main() -> wry::Result<()> {
             id => parse_ipc(id).into_iter().collect(),
         };
         for m in msgs {
-            let _ = p.send_event(m);
+            let _ = p.send_event(Ev(None, m));
         }
     })));
 
-    start_blocker(&blocker, &proxy);
+    start_blocker(&shared.blocker, &shared.proxy);
+    let first = create_window(&event_loop, &shared, &menu, 0, NEWTAB)?;
+    let mut app = App {
+        focused: Some(first.id()),
+        wins: vec![first],
+        shared,
+        next_id: 0,
+        search: search_engine(&config),
+        unload: unload_after(&config),
+        adblock_on,
+        record: history_enabled(&config),
+        config_path: config_dir.as_ref().map(|d| d.join("config.txt")),
+        history: History::load(data_dir().map(|d| d.join("history.txt"))),
+        menu,
+        adblock_item,
+        next_check: Instant::now() + UNLOAD_CHECK,
+        flush_at: None,
+    };
 
-    let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, &blocker, 0, NEWTAB)?, NEWTAB)];
-    let mut active = 0;
-    let mut next_id = 1;
-    let mut fullscreen = false;
-    let mut next_check = Instant::now() + UNLOAD_CHECK;
-    let mut flush_at: Option<Instant> = None;
-    let mut overlay = 0.0; // hauteur de la liste de suggestions
-    window.set_visible(true);
-
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, _target, control_flow| {
         let now = Instant::now();
-        // L'onglet actif est rafraîchi à chaque événement : au moment où on le quitte,
-        // `last_active` vaut donc l'instant du changement.
-        tabs[active].last_active = now;
-        // Déchargement : drop du webview, on ne garde que l'URL et le titre.
-        if let Some(after) = unload
-            && now >= next_check
-        {
-            next_check = now + UNLOAD_CHECK;
-            let idle = tabs.iter().map(|t| (t.view.is_some(), t.last_active));
-            let unloaded = tabs_to_unload(idle, active, now, after);
-            for &i in &unloaded {
-                tabs[i].view = None;
-                tabs[i].loading = false;
-            }
-            if !unloaded.is_empty() {
-                render(&bar, &tabs, active, &blocker);
-            }
+        // L'onglet actif de chaque fenêtre est rafraîchi à chaque événement : au moment où on
+        // le quitte, `last_active` vaut donc l'instant du changement.
+        for w in &mut app.wins {
+            w.tabs[w.active].last_active = now;
         }
+        app.unload_idle(now);
         // Historique : écrit au plus tard HISTORY_FLUSH après la première visite non écrite.
-        if history.dirty() {
-            let at = *flush_at.get_or_insert(now + HISTORY_FLUSH);
+        if app.history.dirty() {
+            let at = *app.flush_at.get_or_insert(now + HISTORY_FLUSH);
             if now >= at {
-                history.flush();
-                flush_at = None;
+                app.history.flush();
+                app.flush_at = None;
             }
         }
-        let deadline = [unload.map(|_| next_check), flush_at].into_iter().flatten().min();
+        let deadline = [app.unload.map(|_| app.next_check), app.flush_at].into_iter().flatten().min();
         *control_flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
             Event::NewEvents(StartCause::Init) => {
                 #[cfg(target_os = "macos")]
-                menu.init_for_nsapp();
+                app.menu.init_for_nsapp();
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                history.flush();
-                *control_flow = ControlFlow::Exit
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                app.wins.retain(|w| w.id() != window_id); // drop = fenêtre et webviews détruits
+                if app.wins.is_empty() {
+                    app.history.flush();
+                    *control_flow = ControlFlow::Exit;
+                } else {
+                    app.sync_menu();
+                }
             }
             // ⌘Q passe par ici sans CloseRequested.
-            Event::LoopDestroyed => history.flush(),
-            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
-                let (w, h) = logical_size(&window);
-                let _ = bar.set_bounds(bar_bounds(w, h, overlay));
-                for view in tabs.iter().filter_map(|t| t.view.as_ref()) {
-                    let _ = view.set_bounds(content_rect(w, h));
-                }
-                // Plein écran : les feux tricolores disparaissent, la barre récupère leur place.
-                let fs = window.fullscreen().is_some();
-                if fs != fullscreen {
-                    fullscreen = fs;
-                    let _ = bar.evaluate_script(&format!("document.body.classList.toggle('fs', {fs})"));
+            Event::LoopDestroyed => app.history.flush(),
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
+                app.focused = Some(window_id);
+                app.sync_menu();
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } => {
+                if let Some(w) = app.wins.iter_mut().find(|w| w.id() == window_id) {
+                    w.relayout();
+                    // Plein écran : les feux tricolores disparaissent, la barre récupère leur place.
+                    let fs = w.window.fullscreen().is_some();
+                    if fs != w.fullscreen {
+                        w.fullscreen = fs;
+                        let _ = w.bar.evaluate_script(&format!("document.body.classList.toggle('fs', {fs})"));
+                    }
                 }
             }
-            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => {
-                window.set_background_color(Some(bg_color(theme)));
-            }
-            Event::UserEvent(msg) => {
-                match msg {
-                    Msg::Drag => {
-                        let _ = window.drag_window();
-                        return;
-                    }
-                    Msg::Zoom => {
-                        title_bar_double_click(&window);
-                        return;
-                    }
-                    Msg::Query(text) => {
-                        let now = history::now();
-                        let rows = suggestions(&text, search, &tabs, active, &history, now);
-                        let completion = inline_completion(&text, &tabs, &history, now);
-                        let _ = bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
-                        return;
-                    }
-                    Msg::Overlay(list) => {
-                        overlay = list;
-                        let (w, h) = logical_size(&window);
-                        let _ = bar.set_bounds(bar_bounds(w, h, list));
-                        if list > 0.0 {
-                            raise(&bar);
-                        }
-                        return;
-                    }
-                    Msg::AdblockReady => {
-                        for t in &tabs {
-                            if let Some(view) = &t.view {
-                                blocker.apply(view, &t.url);
-                            }
-                        }
-                    }
-                    Msg::ToggleAdblock => {
-                        let t = &tabs[active];
-                        if blocker.active()
-                            && blocker.toggle(&t.url).is_some()
-                            && let Some(view) = &t.view
-                        {
-                            blocker.apply(view, &t.url);
-                            let _ = view.reload();
-                        }
-                    }
-                    Msg::Edit(clear) => {
-                        let _ = bar.focus();
-                        let _ = bar.evaluate_script(if clear { "edit('')" } else { "edit()" });
-                        return;
-                    }
-                    Msg::Navigate(input) => {
-                        let url = normalize(&input, search);
-                        // load_url ne réécrit pas les protocoles personnalisés sous Windows.
-                        #[cfg(target_os = "windows")]
-                        let url = match url.strip_prefix("plume://") {
-                            Some(rest) => format!("http://plume.{rest}"),
-                            None => url,
-                        };
-                        load(&tabs[active], &url);
-                        tabs[active].url = url;
-                    }
-                    Msg::NewTab => {
-                        if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, NEWTAB) {
-                            hide(&tabs[active]);
-                            tabs.push(Tab::new(next_id, view, NEWTAB));
-                            active = tabs.len() - 1;
-                            next_id += 1;
-                        }
-                    }
-                    Msg::OpenTab(url) => {
-                        if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, &url) {
-                            hide(&tabs[active]);
-                            tabs.push(Tab::new(next_id, view, &url));
-                            active = tabs.len() - 1;
-                            next_id += 1;
-                        }
-                    }
-                    Msg::CloseTab if tabs.len() > 1 => {
-                        tabs.remove(active); // drop = webview détruit, RAM libérée
-                        active = active.min(tabs.len() - 1);
-                        show(&mut tabs[active], &window, &proxy, &blocker);
-                    }
-                    Msg::CloseAt(i) if i < tabs.len() && tabs.len() > 1 => {
-                        tabs.remove(i);
-                        if i < active {
-                            active -= 1; // même onglet actif, décalé d'un cran
-                        } else if i == active {
-                            active = active.min(tabs.len() - 1);
-                            show(&mut tabs[active], &window, &proxy, &blocker);
-                        }
-                    }
-                    Msg::OpenSettings => match tabs.iter().position(|t| local_page(&t.url) == Some("settings")) {
-                        Some(i) if i != active => {
-                            if wake(&mut tabs[i], &window, &proxy, &blocker) {
-                                hide(&tabs[active]);
-                                active = i;
-                                tabs[active].last_active = now;
-                                show(&mut tabs[active], &window, &proxy, &blocker);
-                            }
-                        }
-                        Some(_) => {}
-                        None => {
-                            if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, SETTINGS) {
-                                hide(&tabs[active]);
-                                tabs.push(Tab::new(next_id, view, SETTINGS));
-                                active = tabs.len() - 1;
-                                next_id += 1;
-                            }
-                        }
-                    },
-                    Msg::Settings(setting) => {
-                        use settings::Setting;
-                        let on_off = |on: bool| if on { "on" } else { "off" };
-                        let path = config_path.as_deref();
-                        match setting {
-                            Setting::Get => {}
-                            Setting::Search(name) => {
-                                if let Some(e) = ENGINES.iter().find(|e| e.0 == name) {
-                                    search = e.2; // prochaine recherche
-                                    settings::save_config(path, "search", e.0);
-                                }
-                            }
-                            Setting::Adblock(on) => {
-                                adblock_on = on;
-                                blocker.set_enabled(on);
-                                start_blocker(&blocker, &proxy); // première activation
-                                // Listes mises ou retirées tout de suite ; effet au prochain chargement.
-                                for t in &tabs {
-                                    if let Some(view) = &t.view {
-                                        blocker.apply(view, &t.url);
-                                    }
-                                }
-                                settings::save_config(path, "adblock", on_off(on));
-                            }
-                            Setting::History(on) => {
-                                record = on;
-                                settings::save_config(path, "history", on_off(on));
-                            }
-                            Setting::UnloadAfter(min) => {
-                                unload = (min > 0).then(|| Duration::from_secs(min * 60)); // prochaine vérification
-                                settings::save_config(path, "unload_after", &min.to_string());
-                            }
-                            Setting::Unallow(domain) => blocker.unallow(&domain), // prochain chargement
-                            Setting::ClearHistory => history.clear(),
-                        }
-                        send_settings(
-                            &tabs,
-                            &settings::State {
-                                search,
-                                adblock: adblock_on,
-                                history: record,
-                                entries: history.len(),
-                                unload_min: unload.map_or(0, |d| d.as_secs() / 60),
-                                allowed: blocker.allowed(),
-                            },
-                        );
-                    }
-                    Msg::Switch(i) if i < tabs.len() && i != active => {
-                        // Un onglet déchargé est recréé ; si ça échoue, on reste où on est.
-                        if wake(&mut tabs[i], &window, &proxy, &blocker) {
-                            hide(&tabs[active]);
-                            active = i;
-                            tabs[active].last_active = now;
-                            show(&mut tabs[active], &window, &proxy, &blocker);
-                        }
-                    }
-                    Msg::Started(id, url) => {
-                        if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
-                            t.url = url;
-                            t.loading = true;
-                            t.fresh_title = false;
-                        }
-                    }
-                    Msg::Loaded(id, url) => {
-                        if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
-                            t.url = url;
-                            t.loading = false;
-                            if record && records(&t.url) {
-                                let title = if t.fresh_title { t.title.as_str() } else { "" };
-                                history.visit(&t.url, title, history::now());
-                            }
-                        }
-                    }
-                    Msg::Title(id, title) => {
-                        if let Some(t) = tabs.iter_mut().find(|t| t.id == id) {
-                            t.title = title;
-                            t.fresh_title = true;
-                            if record {
-                                history.set_title(&t.url, &t.title);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                render(&bar, &tabs, active, &blocker);
-                sync_adblock_item(&adblock_item, &blocker, &tabs[active].url);
-                // Un onglet créé pendant la saisie passerait au-dessus de la liste.
-                if overlay > 0.0 {
-                    raise(&bar);
+            Event::WindowEvent { window_id, event: WindowEvent::ThemeChanged(theme), .. } => {
+                if let Some(w) = app.wins.iter().find(|w| w.id() == window_id) {
+                    w.window.set_background_color(Some(bg_color(theme)));
                 }
             }
+            Event::UserEvent(Ev(win, msg)) => app.handle(win, msg),
             _ => {}
         }
     });
