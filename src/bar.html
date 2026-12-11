@@ -266,6 +266,21 @@
     const r = e.target.closest('.s');
     if (r) open([...list.children].indexOf(r));
   });
+  // Onglets : clic = basculer (sur l'onglet actif : saisie), croix ou clic molette = fermer.
+  const index = t => [...tabs.children].indexOf(t);
+  tabs.addEventListener('mousedown', e => {
+    const t = e.target.closest('.t');
+    if (e.button !== 0 || !t || e.target.closest('.x')) return;
+    if (t.classList.contains('on')) { e.preventDefault(); edit(); } // garde le focus sur le champ
+    else send('tab:' + index(t));
+  });
+  tabs.addEventListener('click', e => {
+    if (e.target.closest('.x')) send('close:' + index(e.target.closest('.t')));
+  });
+  tabs.addEventListener('auxclick', e => {
+    const t = e.target.closest('.t');
+    if (e.button === 1 && t) send('close:' + index(t));
+  });
   $('new').addEventListener('click', newTab);
 
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
