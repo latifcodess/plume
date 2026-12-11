@@ -10,6 +10,7 @@
     --ease: 150ms ease;
     /* Réglables par config.txt (style() remplace #user) */
     --bar-h: 40px; --font-size: 12px; --tab-max: 220px; --tab-justify: flex-start;
+    --tab-gap: 6px; --bar-pad: 12px; --addr-pad: 16px;
     --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
@@ -46,7 +47,8 @@
   html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
 
   /* Onglets : parts égales, titre centré, ni bordure ni fond au repos */
-  #tabs { display: flex; gap: 2px; flex: 1; min-width: 0; height: 100%; align-items: center; justify-content: var(--tab-justify); }
+  /* Onglets et champ éloignés des boutons (bar-padding), espacés entre eux (tab-gap). */
+  #tabs { display: flex; gap: var(--tab-gap); margin: 0 var(--bar-pad); flex: 1; min-width: 0; height: 100%; align-items: center; justify-content: var(--tab-justify); }
   .t {
     position: relative; flex: 1 1 0; min-width: 0; max-width: var(--tab-max); height: 28px;
     display: flex; align-items: center; padding: 0 24px; border-radius: 7px;
@@ -89,17 +91,19 @@
     background: none; color: var(--muted); opacity: .7; transition: background var(--ease), opacity var(--ease);
   }
   button:hover { background: var(--hover); opacity: 1; }
+  /* Précédent / suivant impossibles : grisés, sans survol (un bouton désactivé ne reçoit pas de clic). */
+  button:disabled { opacity: .25; background: none; }
   svg { stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; fill: none; }
 
   /* Mode saisie : le champ remplace les onglets. La complétion en ligne est dessinée derrière
      l'input transparent : même boîte, même police, même marge, donc même position du texte. */
   #field {
-    display: none; position: relative; flex: 1; min-width: 0; height: 28px; border-radius: 7px;
+    display: none; position: relative; flex: 1; min-width: 0; height: 28px; margin: 0 var(--bar-pad); border-radius: 7px;
     background: var(--field); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .08);
     animation: in 150ms ease; cursor: text;
   }
   #url, #ghost {
-    position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 12px; border: 0; outline: none;
+    position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 var(--addr-pad); border: 0; outline: none;
     font: calc(var(--font-size) + 1px) var(--font); background: none; color: var(--fg);
   }
   #url::placeholder { color: var(--muted); }
@@ -179,6 +183,8 @@
   html.note #note { display: flex; }
 </style><style id="user"></style></head>
 <body>
+  <button id="back" title="Précédent" disabled><svg width="14" height="14"><path d="M8.5 3L4.5 7l4 4"/></svg></button>
+  <button id="fwd" title="Suivant" disabled><svg width="14" height="14"><path d="M5.5 3l4 4-4 4"/></svg></button>
   <span id="pv" title="Fenêtre privée : ni historique, ni cookies gardés après fermeture"><svg width="16" height="16"><path d="M2 6.5c2-1 4-1.5 6-1.5s4 .5 6 1.5"/><path d="M4.5 5.3L5.3 2.5h5.4l.8 2.8"/><circle cx="5" cy="10.5" r="2"/><circle cx="11" cy="10.5" r="2"/><path d="M7 10.3c.6-.4 1.4-.4 2 0"/></svg></span>
   <div id="tabs"></div>
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
@@ -268,7 +274,9 @@
   // 720 px au plus, avec une marge sur les petites fenêtres.
   const place = () => {
     const f = $('field').getBoundingClientRect(), l = Math.max(8, f.left);
-    list.style.setProperty('--x', f.left + 12 + 'px');
+    // Texte des lignes à l'aplomb du texte du champ : bord du champ + sa marge intérieure.
+    const pad = parseFloat(getComputedStyle(url).paddingLeft) || 16;
+    list.style.setProperty('--x', f.left + pad + 'px');
     list.style.setProperty('--l', l + 'px');
     list.style.setProperty('--w', Math.max(0, Math.min(720, innerWidth - l - 8)) + 'px');
   };
@@ -409,6 +417,8 @@
   });
   $('new').addEventListener('click', newTab);
   $('gear').addEventListener('click', () => send('act:open_settings'));
+  $('back').addEventListener('click', () => send('act:back'));
+  $('fwd').addEventListener('click', () => send('act:forward'));
 
   // Menu ⋯ : contenu envoyé par Rust (menu(état, clavier)), actions renvoyées par IPC :
   // act:<action>, set:<réglage> (moteur, historique, thème), about. Texte brut uniquement.
@@ -522,10 +532,13 @@
 
   // Raccourcis (keybind de config.txt) : gérés par le menu natif côté Rust.
 
-  // render(urls, actif[, titres][, chargement][, déchargés][, exceptions][, vide]) : les cinq
-  // derniers sont optionnels ; « vide » = l'onglet actif est un nouvel onglet.
-  window.render = (list, active, titles = [], loading = [], unloaded = [], excepted = [], blank = false) => {
+  // render(urls, actif[, titres][, chargement][, déchargés][, exceptions][, vide][, précédent]
+  // [, suivant]) : les sept derniers sont optionnels ; « vide » = l'onglet actif est un nouvel
+  // onglet ; précédent/suivant = navigation possible dans l'onglet actif.
+  window.render = (list, active, titles = [], loading = [], unloaded = [], excepted = [], blank = false, back = false, fwd = false) => {
     full = list[active] ?? '';
+    $('back').disabled = !back;
+    $('fwd').disabled = !fwd;
     root.classList.toggle('blank', blank);
     root.classList.toggle('single', list.length < 2);
     while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));

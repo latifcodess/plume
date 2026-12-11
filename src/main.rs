@@ -169,11 +169,14 @@ fn effective_theme(window: &Window, pref: ThemePref) -> Theme {
 /// thème. Valeurs déjà validées (couleurs hex, police sans caractère spécial).
 fn appearance_css(c: &Config) -> String {
     let mut css = format!(
-        ":root{{--bar-h:{}px;--font-size:{}px;--tab-max:{}px;--tab-justify:{}",
+        ":root{{--bar-h:{}px;--font-size:{}px;--tab-max:{}px;--tab-justify:{};--tab-gap:{}px;--bar-pad:{}px;--addr-pad:{}px",
         c.bar_height,
         c.font_size,
         c.tab_max_width,
-        if c.tab_center { "center" } else { "flex-start" }
+        if c.tab_center { "center" } else { "flex-start" },
+        c.tab_gap,
+        c.bar_padding,
+        c.address_bar_padding,
     );
     let _ = write!(css, ";--private:{}", c.private_accent.css());
     if !c.font_family.is_empty() {
@@ -195,7 +198,13 @@ fn appearance_css(c: &Config) -> String {
             let _ = write!(css, "@media (prefers-color-scheme: {scheme}){{:root{{{v}}}}}");
         }
     }
-    for (shown, id) in [(c.show_new_tab_button, "new"), (c.show_settings_button, "gear"), (c.show_menu_button, "more")] {
+    for (shown, id) in [
+        (c.show_nav_buttons, "back"),
+        (c.show_nav_buttons, "fwd"),
+        (c.show_new_tab_button, "new"),
+        (c.show_settings_button, "gear"),
+        (c.show_menu_button, "more"),
+    ] {
         if !shown {
             let _ = write!(css, "#{id}{{display:none}}");
         }
@@ -844,8 +853,13 @@ fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker, temp: O
     let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url, temp)).to_string());
     // Onglet actif vide : les suggestions s'affichent dans la page, sinon en îlot flottant.
     let blank = tabs.get(active).is_some_and(|t| is_newtab(&t.url));
+    // Précédent / suivant possibles dans l'onglet actif (canGoBack/CanGoBack via wry) ; onglet
+    // déchargé : non, jusqu'à son rechargement.
+    let view = tabs.get(active).and_then(|t| t.view.as_ref());
+    let back = view.is_some_and(|v| v.can_go_back().unwrap_or(false));
+    let fwd = view.is_some_and(|v| v.can_go_forward().unwrap_or(false));
     let _ = bar.evaluate_script(&format!(
-        "render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}], [{excepted}], {blank})"
+        "render([{urls}], {active}, [{titles}], [{loading}], [{unloaded}], [{excepted}], {blank}, {back}, {fwd})"
     ));
 }
 
@@ -1810,10 +1824,14 @@ font-family = Inter
 show-new-tab-button = false
 tab-align = center", &Config::default());
         let css = appearance_css(&c);
-        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--private:#8e5cf7;--font:Inter, "), "{css}");
+        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--tab-gap:6px;--bar-pad:12px;--addr-pad:16px;--private:#8e5cf7;--font:Inter, "), "{css}");
         assert!(css.contains("@media (prefers-color-scheme: dark){:root{--bg:#000000;}}"), "{css}");
         assert!(!css.contains("light"), "{css}");
         assert!(css.ends_with("#new{display:none}"));
+        let (spaced, _) = Config::parse("show-nav-buttons = false\ntab-gap = 0\nbar-padding = 20\naddress-bar-padding = 22", &Config::default());
+        let spaced = appearance_css(&spaced);
+        assert!(spaced.contains("--tab-gap:0px;--bar-pad:20px;--addr-pad:22px"), "{spaced}");
+        assert!(spaced.contains("#back{display:none}#fwd{display:none}"), "{spaced}");
         assert_eq!(super::html_escape("<b>&\""), "&lt;b&gt;&amp;&quot;");
         assert_eq!(super::bg_color(tao::window::Theme::Dark, &c), (0, 0, 0, 255));
         assert_eq!(super::bg_color(tao::window::Theme::Light, &c), (240, 240, 242, 255));

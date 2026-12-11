@@ -37,6 +37,10 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 | `bar-height` | hauteur de la barre, en px (32 à 64) | `40` |
 | `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) | `220` |
 | `tab-align` | `left`, `center` | `left` |
+| `tab-gap` | espace entre les onglets, en px (0 à 24) | `6` |
+| `bar-padding` | marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48) | `12` |
+| `address-bar-padding` | marge intérieure du texte dans le champ d'adresse, en px (4 à 40) | `16` |
+| `show-nav-buttons` | `true`, `false` : boutons précédent et suivant | `true` |
 | `show-new-tab-button` | `true`, `false` : bouton « + » | `true` |
 | `show-settings-button` | `true`, `false` : bouton réglages (engrenage) | `true` |
 | `show-menu-button` | `true`, `false` : bouton menu (⋯) | `true` |
@@ -87,6 +91,12 @@ suivants dans le menu « Autres raccourcis ».
 | `back`, `forward` | `cmd+[`, `cmd+]` | `ctrl+[`, `ctrl+]` |
 | `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
 | `open_menu` | aucun | aucun |
+
+## Précédent et suivant
+
+Deux flèches à gauche de la barre (après les feux tricolores sur macOS) reculent et avancent dans
+l'onglet actif, comme ⌘[ et ⌘]. Elles sont grisées quand c'est impossible, et sur un onglet
+déchargé jusqu'à son rechargement. `show-nav-buttons = false` les masque.
 
 ## Menu ⋯
 
