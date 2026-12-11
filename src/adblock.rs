@@ -10,7 +10,11 @@
 //! sinon. Le changement se fait de façon synchrone dans le handler de début de
 //! chargement, avant que les sous-ressources de la page ne partent.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use wry::WebView;
 
@@ -60,6 +64,26 @@ impl Allowlist {
         self.lines.iter().any(|l| Self::line_covers(l, host))
     }
 
+    /// Domaines en exception, dans l'ordre du fichier, sans doublon.
+    pub fn domains(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for d in self.lines.iter().filter_map(|l| Self::domain(l)) {
+            if !d.is_empty() && !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    /// Retire le domaine `domain` (tel que renvoyé par `domains`) ; les commentaires restent.
+    pub fn remove(&mut self, domain: &str) {
+        let before = self.lines.len();
+        self.lines.retain(|l| Self::domain(l).as_deref() != Some(domain));
+        if self.lines.len() != before {
+            self.save();
+        }
+    }
+
     /// Bascule l'exception pour `host` ; renvoie `true` si le site est désormais en exception.
     /// Désactiver retire toutes les lignes qui couvrent l'hôte ; activer ajoute l'hôte sans « www. ».
     pub fn toggle(&mut self, host: &str) -> bool {
@@ -86,8 +110,11 @@ impl Allowlist {
 }
 
 pub struct Blocker {
-    /// `adblock = on` et plateforme prise en charge (macOS).
-    enabled: bool,
+    /// `adblock = on` et plateforme prise en charge (macOS) ; modifiable depuis les réglages.
+    enabled: Cell<bool>,
+    /// Chargement des listes lancé (une seule fois, même après une réactivation).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    started: Cell<bool>,
     allow: RefCell<Allowlist>,
     /// Listes prêtes (réseau, cosmétique…), ajoutées au fur et à mesure.
     #[cfg(target_os = "macos")]
@@ -97,7 +124,8 @@ pub struct Blocker {
 impl Blocker {
     pub fn new(enabled: bool, allow: Allowlist) -> Rc<Self> {
         Rc::new(Blocker {
-            enabled: enabled && cfg!(target_os = "macos"),
+            enabled: Cell::new(enabled && cfg!(target_os = "macos")),
+            started: Cell::new(false),
             allow: RefCell::new(allow),
             #[cfg(target_os = "macos")]
             lists: RefCell::new(Vec::new()),
@@ -106,7 +134,23 @@ impl Blocker {
 
     /// Le bloqueur peut agir (activé dans config.txt, sur une plateforme prise en charge).
     pub fn active(&self) -> bool {
-        self.enabled
+        self.enabled.get()
+    }
+
+    /// Active ou désactive le bloqueur (réglages) ; sans effet hors macOS. Pour l'activer la
+    /// première fois, appeler ensuite `start`.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.set(on && cfg!(target_os = "macos"));
+    }
+
+    /// Domaines en exception (allowlist.txt).
+    pub fn allowed(&self) -> Vec<String> {
+        self.allow.borrow().domains()
+    }
+
+    /// Retire un site des exceptions et réécrit allowlist.txt.
+    pub fn unallow(&self, domain: &str) {
+        self.allow.borrow_mut().remove(domain);
     }
 
     /// Le site de cette URL est en exception.
@@ -114,10 +158,10 @@ impl Blocker {
         host(url).is_some_and(|h| self.allow.borrow().covers(&h))
     }
 
-    /// Faut-il bloquer sur cette page ? Jamais sur plume://newtab ni sur un site en exception.
+    /// Faut-il bloquer sur cette page ? Jamais sur les pages plume:// ni sur un site en exception.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // utilisé par la partie macOS
     pub fn should_block(&self, url: &str) -> bool {
-        self.enabled && !crate::is_newtab(url) && !self.excepted(url)
+        self.enabled.get() && crate::local_page(url).is_none() && !self.excepted(url)
     }
 
     /// Bascule l'exception du site de `url` ; `None` si l'URL n'a pas de domaine.
@@ -180,7 +224,7 @@ mod platform {
         /// seule fois par version). `on_ready` est appelé, sur le thread principal, à chaque
         /// liste prête.
         pub fn start(self: &Rc<Self>, on_ready: impl Fn() + 'static) {
-            if !self.enabled {
+            if !self.enabled.get() || self.started.replace(true) {
                 return;
             }
             let Some(mtm) = MainThreadMarker::new() else { return };
@@ -340,5 +384,25 @@ mod tests {
         assert_eq!(b.should_block("https://news.site/"), cfg!(target_os = "macos"));
         let off = Blocker::new(false, Allowlist::parse("", None));
         assert!(!off.should_block("https://news.site/"));
+        assert!(!b.should_block("plume://settings"));
+        // Réglages : désactivé puis réactivé sans redémarrer.
+        b.set_enabled(false);
+        assert!(!b.should_block("https://news.site/"));
+        b.set_enabled(true);
+        assert_eq!(b.should_block("https://news.site/"), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn allowlist_domains_and_remove() {
+        let mut a = Allowlist::parse("# mes sites
+*.Example.com
+news.site
+example.com
+
+", None);
+        assert_eq!(a.domains(), ["example.com", "news.site"]);
+        a.remove("example.com");
+        assert_eq!(a.lines, ["# mes sites", "news.site", ""]);
+        assert!(!a.covers("example.com"));
     }
 }

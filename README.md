@@ -5,7 +5,10 @@ Navigateur ultra-léger en Rust (tao + wry), qui s'appuie sur le moteur web du s
 
 ## Configuration
 
-Fichier `config.txt`, une option par ligne (`clé = valeur`, lignes `#` ignorées) :
+Les réglages se changent dans **Plume › Réglages…** (⌘, ; Ctrl+, sous Windows et Linux), une page
+locale `plume://settings` : chaque changement est enregistré tout de suite et s'applique sans
+redémarrer. Ils restent modifiables à la main dans le fichier `config.txt`, une option par ligne
+(`clé = valeur`, lignes `#` ignorées et conservées par la page de réglages) :
 
 - macOS : `~/Library/Application Support/Plume/config.txt`
 - Windows : `%APPDATA%\Plume\config.txt`

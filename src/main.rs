@@ -1,5 +1,6 @@
 mod adblock;
 mod history;
+mod settings;
 
 use std::{
     borrow::Cow,
@@ -27,9 +28,10 @@ use wry::{
 };
 
 const BAR_H: f64 = 40.0;
-/// Page de nouvel onglet locale. Sous Windows, wry la sert en http://plume.newtab/
-/// (réécriture de with_url) : is_newtab() reconnaît les deux formes.
+/// Pages locales. Sous Windows, wry les sert en http://plume.<nom>/ (réécriture de with_url) :
+/// local_page() reconnaît les deux formes.
 const NEWTAB: &str = "plume://newtab";
+const SETTINGS: &str = "plume://settings";
 /// Délai par défaut avant déchargement d'un onglet inactif (minutes).
 const UNLOAD_AFTER_MIN: u64 = 5;
 /// Intervalle de vérification des onglets à décharger.
@@ -62,6 +64,10 @@ enum Msg {
     /// Hauteur (px) de la liste de suggestions, 0 = fermée : la barre s'agrandit d'autant,
     /// par-dessus le haut de la page.
     Overlay(f64),
+    /// Ouvre plume://settings (ou bascule sur l'onglet qui l'affiche déjà).
+    OpenSettings,
+    /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
+    Settings(settings::Setting),
 }
 
 struct Tab {
@@ -122,7 +128,7 @@ fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
 const ENGINES: &[(&str, &str, &str)] = &[
     ("google", "Google", "https://www.google.com/search?q="),
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
-    ("brave", "Brave", "https://search.brave.com/search?q="),
+    ("brave", "Brave Search", "https://search.brave.com/search?q="),
     ("startpage", "Startpage", "https://www.startpage.com/sp/search?query="),
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q="),
 ];
@@ -219,12 +225,17 @@ fn unload_after(config: &str) -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
 }
 
-pub(crate) fn is_newtab(url: &str) -> bool {
+/// Page locale (« newtab » ou « settings ») affichée par cette URL.
+pub(crate) fn local_page(url: &str) -> Option<&'static str> {
     let rest = url
         .strip_prefix("plume://")
         .or_else(|| url.strip_prefix("http://plume."))
-        .or_else(|| url.strip_prefix("https://plume."));
-    rest.is_some_and(|r| r.trim_end_matches('/') == "newtab")
+        .or_else(|| url.strip_prefix("https://plume."))?;
+    ["newtab", "settings"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
+}
+
+pub(crate) fn is_newtab(url: &str) -> bool {
+    local_page(url) == Some("newtab")
 }
 
 fn bar_rect(w: f64) -> Rect {
@@ -256,7 +267,7 @@ fn logical_size(window: &Window) -> (f64, f64) {
 
 /// Pages enregistrées dans l'historique : http(s), hors nouvel onglet et pages de résultats.
 fn records(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://")) && !is_newtab(url) && !is_search_url(url)
+    (url.starts_with("https://") || url.starts_with("http://")) && local_page(url).is_none() && !is_search_url(url)
 }
 
 /// Le texte tapé est une adresse (sinon c'est une recherche) : même règle que `normalize`.
@@ -332,8 +343,13 @@ fn build_menu() -> (Menu, MenuItem) {
     let adblock = item("adblock", ADBLOCK_OFF, "CmdOrCtrl+Shift+B");
     file.append_items(&[&PredefinedMenuItem::separator(), &adblock]).expect("menu Fichier");
     #[cfg(not(target_os = "macos"))]
-    file.append_items(&[&PredefinedMenuItem::separator(), &PredefinedMenuItem::quit(Some("Quitter"))])
-        .expect("menu Fichier");
+    file.append_items(&[
+        &PredefinedMenuItem::separator(),
+        &item("settings", "Réglages…", "CmdOrCtrl+Comma"),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::quit(Some("Quitter")),
+    ])
+    .expect("menu Fichier");
     let edit = Submenu::with_items(
         "Édition",
         true,
@@ -367,6 +383,8 @@ fn build_menu() -> (Menu, MenuItem) {
             &[
                 &PredefinedMenuItem::about(Some("À propos de Plume"), Some(about)),
                 &PredefinedMenuItem::separator(),
+                &item("settings", "Réglages…", "CmdOrCtrl+Comma"),
+                &PredefinedMenuItem::separator(),
                 &PredefinedMenuItem::quit(Some("Quitter Plume")),
             ],
         )
@@ -391,14 +409,15 @@ fn open_tab(
     url: &str,
 ) -> wry::Result<WebView> {
     let (w, h) = logical_size(window);
-    let (p, pt) = (proxy.clone(), proxy.clone());
+    let (p, pt, ps) = (proxy.clone(), proxy.clone(), proxy.clone());
     let hook = blocker.hook();
     let nav_hook = hook.clone();
     let view = WebViewBuilder::new()
         .with_custom_protocol("plume".into(), |_, req| {
-            let (status, body) = match is_newtab(&req.uri().to_string()) {
-                true => (200, include_str!("newtab.html")),
-                false => (404, ""),
+            let (status, body) = match local_page(&req.uri().to_string()) {
+                Some("newtab") => (200, include_str!("newtab.html")),
+                Some("settings") => (200, include_str!("settings.html")),
+                _ => (404, ""),
             };
             Response::builder()
                 .status(status)
@@ -422,6 +441,16 @@ fn open_tab(
         })
         .with_document_title_changed_handler(move |title| {
             let _ = pt.send_event(Msg::Title(id, title));
+        })
+        // Seule la page plume://settings peut lire ou modifier les réglages : tout message venant
+        // d'un autre document (site web, cadre intégré…) est ignoré.
+        .with_ipc_handler(move |req| {
+            if !settings::trusted_origin(&req.uri().to_string()) {
+                return;
+            }
+            if let Some(s) = settings::parse(req.body()) {
+                let _ = ps.send_event(Msg::Settings(s));
+            }
         })
         .build_as_child(window)?;
     hook.bind(&view);
@@ -501,7 +530,7 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
             break;
         }
         let hay = format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase());
-        if i != active && !is_newtab(&t.url) && words.iter().all(|w| hay.contains(w.as_str())) {
+        if i != active && local_page(&t.url).is_none() && words.iter().all(|w| hay.contains(w.as_str())) {
             open.push(&t.url);
             out.push(("tab", display_url(&t.url), t.title.clone(), i.to_string()));
         }
@@ -520,7 +549,7 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
 fn inline_completion(text: &str, tabs: &[Tab], history: &History, now: u64) -> Option<String> {
     let key = history::completion_key(text)?;
     let full = history.complete(text, now).or_else(|| {
-        let urls = tabs.iter().filter(|t| !is_newtab(&t.url)).map(|t| t.url.to_ascii_lowercase());
+        let urls = tabs.iter().filter(|t| local_page(&t.url).is_none()).map(|t| t.url.to_ascii_lowercase());
         urls.filter_map(|u| history::complete_url(&u, &key)).next()
     })?;
     full.get(key.len()..).filter(|rest| !rest.is_empty()).map(str::to_owned)
@@ -611,12 +640,34 @@ fn raise(bar: &WebView) {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn raise(_: &WebView) {}
 
+/// Lance le chargement des listes du bloqueur (sans effet s'il est désactivé ou déjà lancé).
+fn start_blocker(blocker: &Rc<Blocker>, proxy: &EventLoopProxy<Msg>) {
+    let p = proxy.clone();
+    blocker.start(move || {
+        let _ = p.send_event(Msg::AdblockReady);
+    });
+}
+
+/// Envoie l'état des réglages aux onglets qui affichent plume://settings.
+fn send_settings(tabs: &[Tab], state: &settings::State) {
+    let js = settings::state_js(state);
+    for view in tabs.iter().filter(|t| local_page(&t.url) == Some("settings")).filter_map(|t| t.view.as_ref()) {
+        let _ = view.evaluate_script(&js);
+    }
+}
+
 fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Blocker) {
     let join = |f: &dyn Fn(&Tab) -> String| tabs.iter().map(f).collect::<Vec<_>>().join(",");
-    // La barre n'affiche jamais plume://newtab : URL et titre vides → « Nouvel onglet ».
-    let page = |t: &Tab, s: &str| js_str(if is_newtab(&t.url) { "" } else { s });
-    let urls = join(&|t| page(t, &t.url));
-    let titles = join(&|t| page(t, &t.title));
+    // La barre n'affiche jamais l'URL des pages plume:// (champ vide en saisie). Titre vide
+    // pour un nouvel onglet (« Nouvel onglet »), « Réglages » en attendant celui de la page.
+    let urls = join(&|t| js_str(if local_page(&t.url).is_some() { "" } else { &t.url }));
+    let titles = join(&|t| {
+        js_str(match local_page(&t.url) {
+            Some("newtab") => "",
+            Some("settings") if t.title.is_empty() => "Réglages",
+            _ => &t.title,
+        })
+    });
     let loading = join(&|t| t.loading.to_string());
     let unloaded = join(&|t| t.view.is_none().to_string());
     let excepted = join(&|t| (blocker.active() && blocker.excepted(&t.url)).to_string());
@@ -633,11 +684,13 @@ fn main() -> wry::Result<()> {
         .as_ref()
         .and_then(|d| std::fs::read_to_string(d.join("config.txt")).ok())
         .unwrap_or_default();
-    let search = search_engine(&config);
-    let unload = unload_after(&config);
+    let mut search = search_engine(&config);
+    let mut unload = unload_after(&config);
+    let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
     let allowlist = adblock::Allowlist::load(config_dir.map(|d| d.join("allowlist.txt")));
-    let blocker = Blocker::new(adblock_enabled(&config), allowlist);
-    let record = history_enabled(&config);
+    let mut adblock_on = adblock_enabled(&config);
+    let blocker = Blocker::new(adblock_on, allowlist);
+    let mut record = history_enabled(&config);
     let mut history = History::load(data_dir().map(|d| d.join("history.txt")));
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -687,6 +740,7 @@ fn main() -> wry::Result<()> {
             "new" => vec![Msg::NewTab, Msg::Edit(true)],
             "url" => vec![Msg::Edit(false)],
             "adblock" => vec![Msg::ToggleAdblock],
+            "settings" => vec![Msg::OpenSettings],
             id => parse_ipc(id).into_iter().collect(),
         };
         for m in msgs {
@@ -694,10 +748,7 @@ fn main() -> wry::Result<()> {
         }
     })));
 
-    let p = proxy.clone();
-    blocker.start(move || {
-        let _ = p.send_event(Msg::AdblockReady);
-    });
+    start_blocker(&blocker, &proxy);
 
     let mut tabs = vec![Tab::new(0, open_tab(&window, &proxy, &blocker, 0, NEWTAB)?, NEWTAB)];
     let mut active = 0;
@@ -849,6 +900,72 @@ fn main() -> wry::Result<()> {
                             show(&mut tabs[active], &window, &proxy, &blocker);
                         }
                     }
+                    Msg::OpenSettings => match tabs.iter().position(|t| local_page(&t.url) == Some("settings")) {
+                        Some(i) if i != active => {
+                            if wake(&mut tabs[i], &window, &proxy, &blocker) {
+                                hide(&tabs[active]);
+                                active = i;
+                                tabs[active].last_active = now;
+                                show(&mut tabs[active], &window, &proxy, &blocker);
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Ok(view) = open_tab(&window, &proxy, &blocker, next_id, SETTINGS) {
+                                hide(&tabs[active]);
+                                tabs.push(Tab::new(next_id, view, SETTINGS));
+                                active = tabs.len() - 1;
+                                next_id += 1;
+                            }
+                        }
+                    },
+                    Msg::Settings(setting) => {
+                        use settings::Setting;
+                        let on_off = |on: bool| if on { "on" } else { "off" };
+                        let path = config_path.as_deref();
+                        match setting {
+                            Setting::Get => {}
+                            Setting::Search(name) => {
+                                if let Some(e) = ENGINES.iter().find(|e| e.0 == name) {
+                                    search = e.2; // prochaine recherche
+                                    settings::save_config(path, "search", e.0);
+                                }
+                            }
+                            Setting::Adblock(on) => {
+                                adblock_on = on;
+                                blocker.set_enabled(on);
+                                start_blocker(&blocker, &proxy); // première activation
+                                // Listes mises ou retirées tout de suite ; effet au prochain chargement.
+                                for t in &tabs {
+                                    if let Some(view) = &t.view {
+                                        blocker.apply(view, &t.url);
+                                    }
+                                }
+                                settings::save_config(path, "adblock", on_off(on));
+                            }
+                            Setting::History(on) => {
+                                record = on;
+                                settings::save_config(path, "history", on_off(on));
+                            }
+                            Setting::UnloadAfter(min) => {
+                                unload = (min > 0).then(|| Duration::from_secs(min * 60)); // prochaine vérification
+                                settings::save_config(path, "unload_after", &min.to_string());
+                            }
+                            Setting::Unallow(domain) => blocker.unallow(&domain), // prochain chargement
+                            Setting::ClearHistory => history.clear(),
+                        }
+                        send_settings(
+                            &tabs,
+                            &settings::State {
+                                search,
+                                adblock: adblock_on,
+                                history: record,
+                                entries: history.len(),
+                                unload_min: unload.map_or(0, |d| d.as_secs() / 60),
+                                allowed: blocker.allowed(),
+                            },
+                        );
+                    }
                     Msg::Switch(i) if i < tabs.len() && i != active => {
                         // Un onglet déchargé est recréé ; si ça échoue, on reste où on est.
                         if wake(&mut tabs[i], &window, &proxy, &blocker) {
@@ -918,6 +1035,11 @@ mod tests {
         for u in ["plume://other", "https://newtab.com", "http://plume.newtab.evil.com/"] {
             assert!(!super::is_newtab(u), "{u}");
         }
+        for u in ["plume://settings", "plume://settings/", "http://plume.settings/"] {
+            assert_eq!(super::local_page(u), Some("settings"), "{u}");
+            assert!(!super::records(u), "{u}");
+        }
+        assert_eq!(super::local_page("https://example.com/plume://settings"), None);
     }
 
     #[test]

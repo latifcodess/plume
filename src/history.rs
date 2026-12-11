@@ -90,14 +90,23 @@ impl History {
         Self::parse(&text, path)
     }
 
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
 
     /// Des changements attendent d'être écrits.
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Nombre de pages enregistrées.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Efface tout l'historique, en mémoire puis dans le fichier.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.dirty = true;
+        self.flush();
     }
 
     /// Enregistre une visite (l'appelant écarte les pages plume:// et les recherches).
@@ -269,6 +278,16 @@ mod tests {
         let back = History::parse(&format!("{HEADER}\n{text}ligne cassée\n"), None);
         assert_eq!(back.len(), 1);
         assert_eq!(back.entries[0].title, "Le Monde.fr");
+    }
+
+    #[test]
+    fn clear_empties_memory() {
+        let mut h = History::parse("", None);
+        h.visit("https://example.com/", "Example", 100);
+        h.clear();
+        assert_eq!(h.len(), 0);
+        assert!(h.search("example", 8, 100).is_empty());
+        assert_eq!(h.complete("exa", 100), None);
     }
 
     #[test]

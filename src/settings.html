@@ -1,0 +1,173 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Réglages</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    /* Mêmes couleurs que bar.html */
+    --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
+    --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
+    --field: #fff; --accent: #0a84ff; --danger: #d70015;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
+      --hover: rgb(255 255 255 / .05); --on: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .08);
+      --field: rgb(255 255 255 / .1); --danger: #ff6961;
+    }
+  }
+  * { margin: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg); padding: 48px 24px;
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  main { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; margin-bottom: 24px; }
+  section { padding: 14px 0; border-top: 1px solid var(--line); }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 28px; }
+  .row label, .row .name { flex: 1; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  select, input[type=number], button {
+    font: inherit; color: var(--fg); background: var(--field); border: 0; border-radius: 7px;
+    box-shadow: 0 0 0 1px var(--line); height: 28px; padding: 0 10px; outline: none;
+  }
+  select:focus, input:focus-visible, button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+  input[type=number] { width: 80px; text-align: right; }
+  button { cursor: default; }
+  button:hover { background: var(--on); }
+  button.danger { color: var(--danger); }
+
+  /* Interrupteur : case à cocher restylée */
+  input[type=checkbox] {
+    appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 34px; height: 20px;
+    border-radius: 10px; background: var(--on); box-shadow: inset 0 0 0 1px var(--line); transition: background 150ms ease;
+  }
+  input[type=checkbox]::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform 150ms ease;
+  }
+  input[type=checkbox]:checked { background: var(--accent); }
+  input[type=checkbox]:checked::after { transform: translateX(14px); }
+  input[type=checkbox]:disabled { opacity: .4; }
+  input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  ul { list-style: none; margin-top: 8px; }
+  li { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+  li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #confirm { display: none; }
+  .confirming #clear { display: none; }
+  .confirming #confirm { display: flex; gap: 8px; }
+</style></head>
+<body><main>
+  <h1>Réglages</h1>
+
+  <section>
+    <div class="row">
+      <label for="search">Moteur de recherche</label>
+      <select id="search"></select>
+    </div>
+  </section>
+
+  <section>
+    <div class="row">
+      <label for="adblock">Bloqueur de pubs et de traqueurs</label>
+      <input type="checkbox" id="adblock">
+    </div>
+    <p class="hint" id="adblock-hint"></p>
+  </section>
+
+  <section id="history-section">
+    <div class="row">
+      <label for="history">Enregistrer l'historique</label>
+      <input type="checkbox" id="history">
+    </div>
+    <div class="row" style="margin-top: 8px">
+      <span class="name hint" id="entries"></span>
+      <button id="clear" class="danger">Effacer l'historique</button>
+      <span id="confirm"><button id="cancel">Annuler</button><button id="confirm-clear" class="danger">Tout effacer</button></span>
+    </div>
+  </section>
+
+  <section>
+    <div class="row">
+      <label for="unload">Décharger les onglets inactifs après</label>
+      <input type="number" id="unload" min="0" max="10080" step="1"> <span>minutes</span>
+    </div>
+    <p class="hint">0 = jamais. Un onglet déchargé libère sa mémoire et se recharge quand on y revient.</p>
+  </section>
+
+  <section>
+    <div class="name">Sites en exception du bloqueur</div>
+    <p class="hint">Le bloqueur ne s'applique pas à ces sites ni à leurs sous-domaines (⇧⌘B sur un site pour l'ajouter).</p>
+    <ul id="allowed"></ul>
+  </section>
+</main>
+<script>
+  // Seule cette page (plume://settings) est écoutée par Rust pour les réglages : chaque message
+  // est vérifié côté Rust d'après l'URL du document qui l'envoie.
+  // Intégrée dans un cadre par une autre page (clic piégé), la page ne fait rien : ses messages
+  // auraient l'origine plume://settings et seraient acceptés par Rust.
+  if (window.top !== window) { document.documentElement.textContent = ''; throw new Error('cadre refusé'); }
+  const $ = id => document.getElementById(id);
+  const send = m => window.ipc.postMessage(m);
+  const onOff = b => (b ? 'on' : 'off');
+
+  // load(état) : appelé par Rust au chargement et après chaque changement. Texte brut uniquement.
+  window.load = s => {
+    const select = $('search');
+    if (select.options.length !== s.engines.length) {
+      select.textContent = '';
+      for (const [name, label] of s.engines) {
+        const o = document.createElement('option');
+        o.value = name;
+        o.textContent = label;
+        select.append(o);
+      }
+    }
+    select.value = s.search;
+    $('adblock').checked = s.adblock && s.adblockAvailable;
+    $('adblock').disabled = !s.adblockAvailable;
+    $('adblock-hint').textContent = s.adblockAvailable
+      ? "Appliqué au prochain chargement de chaque page."
+      : "Disponible sur macOS uniquement.";
+    $('history').checked = s.history;
+    $('entries').textContent = s.entries === 0 ? 'Historique vide'
+      : s.entries === 1 ? '1 page enregistrée' : s.entries + ' pages enregistrées';
+    $('clear').disabled = s.entries === 0;
+    $('history-section').classList.remove('confirming');
+    if (document.activeElement !== $('unload')) $('unload').value = s.unload;
+    const list = $('allowed');
+    list.textContent = '';
+    if (s.allowed.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'hint';
+      li.textContent = 'Aucun site.';
+      list.append(li);
+    }
+    for (const domain of s.allowed) {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = domain;
+      const remove = document.createElement('button');
+      remove.textContent = 'Retirer';
+      remove.addEventListener('click', () => send('unallow:' + domain));
+      li.append(name, remove);
+      list.append(li);
+    }
+  };
+
+  $('search').addEventListener('change', e => send('search:' + e.target.value));
+  $('adblock').addEventListener('change', e => send('adblock:' + onOff(e.target.checked)));
+  $('history').addEventListener('change', e => send('history:' + onOff(e.target.checked)));
+  $('unload').addEventListener('change', e => {
+    const n = Number(e.target.value);
+    if (Number.isInteger(n) && n >= 0 && n <= 10080) send('unload:' + n);
+    else send('get'); // valeur invalide : on remet la valeur enregistrée
+  });
+  $('unload').addEventListener('blur', () => send('get'));
+  // Effacement en deux temps : « Effacer l'historique » puis « Tout effacer ».
+  $('clear').addEventListener('click', () => $('history-section').classList.add('confirming'));
+  $('cancel').addEventListener('click', () => $('history-section').classList.remove('confirming'));
+  $('confirm-clear').addEventListener('click', () => send('clear-history'));
+
+  send('get');
+</script></body></html>
