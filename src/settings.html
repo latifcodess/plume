@@ -18,7 +18,7 @@
   * { margin: 0; box-sizing: border-box; }
   body {
     background: var(--bg); color: var(--fg); padding: 48px 24px;
-    font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font: 13px/1.4 var(--font, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   }
   main { max-width: 560px; margin: 0 auto; }
   h1 { font-size: 20px; font-weight: 600; margin-bottom: 24px; }
@@ -56,7 +56,8 @@
   #confirm { display: none; }
   .confirming #clear { display: none; }
   .confirming #confirm { display: flex; gap: 8px; }
-</style></head>
+  #path { word-break: break-all; }
+</style><style>/*CSS*/</style></head>
 <body><main>
   <h1>Réglages</h1>
 
@@ -100,6 +101,16 @@
     <p class="hint">Le bloqueur ne s'applique pas à ces sites ni à leurs sous-domaines (⇧⌘B sur un site pour l'ajouter).</p>
     <ul id="allowed"></ul>
   </section>
+
+  <section>
+    <div class="row">
+      <span class="name">Fichier de configuration</span>
+      <button id="open-config">Ouvrir le fichier de configuration</button>
+      <button id="reload-config">Recharger la configuration</button>
+    </div>
+    <p class="hint">Toutes les options (couleurs, police, raccourcis…) : <code>plume --show-default-config</code>. Modifié à la main, le fichier est relu quand Plume revient au premier plan.</p>
+    <p class="hint" id="path"></p>
+  </section>
 </main>
 <script>
   // Seule cette page (plume://settings) est écoutée par Rust pour les réglages : chaque message
@@ -114,7 +125,7 @@
   // load(état) : appelé par Rust au chargement et après chaque changement. Texte brut uniquement.
   window.load = s => {
     const select = $('search');
-    if (select.options.length !== s.engines.length) {
+    if ([...select.options].map(o => o.value + o.textContent).join() !== s.engines.map(e => e.join('')).join()) {
       select.textContent = '';
       for (const [name, label] of s.engines) {
         const o = document.createElement('option');
@@ -124,6 +135,7 @@
       }
     }
     select.value = s.search;
+    $('path').textContent = s.configPath;
     $('adblock').checked = s.adblock && s.adblockAvailable;
     $('adblock').disabled = !s.adblockAvailable;
     $('adblock-hint').textContent = s.adblockAvailable
@@ -168,6 +180,8 @@
   $('clear').addEventListener('click', () => $('history-section').classList.add('confirming'));
   $('cancel').addEventListener('click', () => $('history-section').classList.remove('confirming'));
   $('confirm-clear').addEventListener('click', () => send('clear-history'));
+  $('open-config').addEventListener('click', () => send('open-config'));
+  $('reload-config').addEventListener('click', () => send('reload-config'));
 
   send('get');
 </script></body></html>

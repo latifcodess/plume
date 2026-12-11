@@ -28,6 +28,8 @@ pub fn allowed(origin: &str, dest: &str, trusted: bool) -> bool {
 pub enum Trust {
     /// Chargement de cette URL (load_url, with_url).
     Url(String),
+    /// Précédent, suivant, recharger : la cible n'est pas connue à l'avance.
+    Any,
 }
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ impl Guard {
     /// Gestionnaire de navigation de wry : `true` = autorisée. Le jeton ne sert qu'une fois.
     pub fn decide(&self, dest: &str) -> bool {
         let trusted = match self.trust.borrow_mut().take() {
+            Some(Trust::Any) => true,
             Some(Trust::Url(u)) => same_page(&u, dest),
             None => false,
         };
@@ -132,6 +135,9 @@ mod tests {
         // Le jeton sert une fois, et seulement pour sa cible.
         g.trust(Trust::Url("plume://newtab".into()));
         assert!(!g.decide("plume://settings"));
+        assert!(!g.decide("plume://newtab"));
+        g.trust(Trust::Any);
+        assert!(g.decide("plume://newtab"));
         assert!(!g.decide("plume://newtab"));
         assert!(same_page("http://plume.settings/", "plume://settings"));
     }

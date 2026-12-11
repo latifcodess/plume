@@ -4,11 +4,12 @@
   :root { color-scheme: light dark; }
   html, body { height: 100%; margin: 0; }
   /* Même fond que la barre (--bg dans bar.html, bg_color() dans main.rs) */
+  :root { --bg: rgb(240 240 242); --fg: #1d1d1f; --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --bg: rgb(30 30 32); --fg: #ececee; } }
   body {
-    display: grid; place-items: center; background: rgb(240 240 242); color: rgb(0 0 0 / .14);
-    font: 500 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: .25em;
+    display: grid; place-items: center; background: var(--bg); color: color-mix(in srgb, var(--fg) 16%, transparent);
+    font: 500 12px var(--font); letter-spacing: .25em;
     -webkit-user-select: none; user-select: none; cursor: default;
   }
-  @media (prefers-color-scheme: dark) { body { background: rgb(30 30 32); color: rgb(255 255 255 / .14); } }
-</style></head>
-<body>Plume</body></html>
+</style><style>/*CSS*/</style></head>
+<body><!--TEXT--></body></html>

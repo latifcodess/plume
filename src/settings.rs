@@ -1,12 +1,13 @@
-//! Page de réglages plume://settings : messages IPC, vérification de leur origine, écriture
-//! de config.txt. L'application des réglages se fait dans la boucle d'événements (main.rs).
+//! Page de réglages plume://settings : messages IPC et vérification de leur origine. Chaque
+//! changement est écrit dans config.txt (config::set_value) puis la configuration est relue
+//! (main.rs).
 
 /// Message envoyé par la page de réglages.
 #[derive(Debug, PartialEq)]
 pub enum Setting {
     /// Demande l'état actuel des réglages.
     Get,
-    /// Moteur de recherche (nom de ENGINES).
+    /// Moteur de recherche (nom de ENGINES, ou « custom » si search-url est réglée).
     Search(String),
     Adblock(bool),
     History(bool),
@@ -15,13 +16,16 @@ pub enum Setting {
     /// Retire un site des exceptions du bloqueur.
     Unallow(String),
     ClearHistory,
+    /// Ouvre config.txt dans l'éditeur par défaut du système.
+    OpenConfig,
+    ReloadConfig,
 }
 
 /// Délai de déchargement maximal accepté depuis la page (une semaine).
 const MAX_UNLOAD_MIN: u64 = 7 * 24 * 60;
 
 /// Lit un message de la page : `get`, `search:<moteur>`, `adblock:on|off`, `history:on|off`,
-/// `unload:<minutes>`, `unallow:<domaine>`, `clear-history`.
+/// `unload:<minutes>`, `unallow:<domaine>`, `clear-history`, `open-config`, `reload-config`.
 pub fn parse(body: &str) -> Option<Setting> {
     let (cmd, arg) = body.split_once(':').unwrap_or((body, ""));
     let on = |v: &str| match v {
@@ -31,12 +35,14 @@ pub fn parse(body: &str) -> Option<Setting> {
     };
     Some(match cmd {
         "get" if arg.is_empty() => Setting::Get,
-        "search" if crate::ENGINES.iter().any(|e| e.0 == arg) => Setting::Search(arg.into()),
+        "search" if arg == "custom" || crate::ENGINES.iter().any(|e| e.0 == arg) => Setting::Search(arg.into()),
         "adblock" => Setting::Adblock(on(arg)?),
         "history" => Setting::History(on(arg)?),
         "unload" => Setting::UnloadAfter(arg.parse().ok().filter(|m| *m <= MAX_UNLOAD_MIN)?),
         "unallow" if !arg.is_empty() => Setting::Unallow(arg.into()),
         "clear-history" if arg.is_empty() => Setting::ClearHistory,
+        "open-config" if arg.is_empty() => Setting::OpenConfig,
+        "reload-config" if arg.is_empty() => Setting::ReloadConfig,
         _ => return None,
     })
 }
@@ -52,47 +58,14 @@ pub fn trusted_origin(origin: &str) -> bool {
     matches!(rest, Some("" | "/"))
 }
 
-/// Remplace la valeur de `key` dans le texte de config.txt : la première ligne `key = …` est
-/// réécrite, les suivantes (ignorées de toute façon, la dernière l'emportant) sont retirées.
-/// Les commentaires et les lignes inconnues restent tels quels ; la ligne est ajoutée à la fin
-/// si elle manque.
-pub fn set_config_value(text: &str, key: &str, value: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut done = false;
-    for line in text.lines() {
-        let is_key = !line.trim_start().starts_with('#') && line.split_once('=').is_some_and(|(k, _)| k.trim() == key);
-        if !is_key {
-            out.push(line.to_owned());
-        } else if !done {
-            out.push(format!("{key} = {value}"));
-            done = true;
-        }
-    }
-    if !done {
-        out.push(format!("{key} = {value}"));
-    }
-    let mut text = out.join("\n");
-    text.push('\n');
-    text
-}
-
-/// Écrit `key = value` dans config.txt (créé au besoin).
-pub fn save_config(path: Option<&std::path::Path>, key: &str, value: &str) {
-    let Some(path) = path else { return };
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|_| std::fs::write(path, set_config_value(&text, key, value)));
-    if let Err(e) = written {
-        eprintln!("plume: impossible d'écrire {} : {e}", path.display());
-    }
-}
-
 /// État envoyé à la page.
 pub struct State<'a> {
-    /// Préfixe de requête du moteur actuel.
+    /// Nom du moteur actuel (ENGINES ou « custom »).
     pub search: &'a str,
+    /// URL de recherche personnalisée (search-url), vide si aucune.
+    pub search_url: &'a str,
+    /// Chemin de config.txt, affiché sous les boutons.
+    pub config_path: String,
     pub adblock: bool,
     pub history: bool,
     pub entries: usize,
@@ -103,13 +76,16 @@ pub struct State<'a> {
 /// Appel `load({...})` pour la page de réglages (chaînes échappées par js_str).
 pub fn state_js(s: &State) -> String {
     use crate::js_str;
-    let engines: Vec<String> =
+    let mut engines: Vec<String> =
         crate::ENGINES.iter().map(|e| format!("[{},{}]", js_str(e.0), js_str(e.1))).collect();
-    let current = crate::ENGINES.iter().find(|e| e.2 == s.search).map_or("", |e| e.0);
+    if !s.search_url.is_empty() {
+        let host = crate::adblock::host(s.search_url).unwrap_or_default();
+        engines.push(format!("[\"custom\",{}]", js_str(&format!("Personnalisé ({host})"))));
+    }
     let allowed: Vec<String> = s.allowed.iter().map(|d| js_str(d)).collect();
     format!(
-        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}]}})",
-        js_str(current),
+        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{}}})",
+        js_str(s.search),
         engines.join(","),
         s.adblock,
         cfg!(target_os = "macos"),
@@ -117,6 +93,7 @@ pub fn state_js(s: &State) -> String {
         s.entries,
         s.unload_min,
         allowed.join(","),
+        js_str(&s.config_path),
     )
 }
 
@@ -155,6 +132,8 @@ mod tests {
         assert_eq!(parse("get"), Some(Setting::Get));
         assert_eq!(parse("search:brave"), Some(Setting::Search("brave".into())));
         assert_eq!(parse("search:bing"), None);
+        assert_eq!(parse("search:custom"), Some(Setting::Search("custom".into())));
+        assert_eq!(parse("reload-config"), Some(Setting::ReloadConfig));
         assert_eq!(parse("adblock:off"), Some(Setting::Adblock(false)));
         assert_eq!(parse("history:on"), Some(Setting::History(true)));
         assert_eq!(parse("history:yes"), None);
@@ -168,20 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn config_keeps_comments_and_unknown_lines() {
-        let text = "# mon réglage\nsearch = google\nfoo = bar\n  # search = brave\nsearch=ecosia\n";
-        assert_eq!(
-            set_config_value(text, "search", "duckduckgo"),
-            "# mon réglage\nsearch = duckduckgo\nfoo = bar\n  # search = brave\n"
-        );
-        assert_eq!(set_config_value("foo = bar", "history", "off"), "foo = bar\nhistory = off\n");
-        assert_eq!(set_config_value("", "unload_after", "0"), "unload_after = 0\n");
-    }
-
-    #[test]
     fn state_is_escaped() {
         let js = state_js(&State {
-            search: "https://duckduckgo.com/?q=",
+            search: "duckduckgo",
+            search_url: "",
+            config_path: "/x".into(),
             adblock: true,
             history: false,
             entries: 3,
@@ -189,6 +159,6 @@ mod tests {
             allowed: vec!["a\"b".into()],
         });
         assert!(js.starts_with(r#"load({search:"duckduckgo",engines:[["google","Google"],"#), "{js}");
-        assert!(js.ends_with(r#"history:false,entries:3,unload:5,allowed:["a\"b"]})"#), "{js}");
+        assert!(js.ends_with(r#"history:false,entries:3,unload:5,allowed:["a\"b"],configPath:"/x"})"#), "{js}");
     }
 }

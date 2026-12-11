@@ -8,6 +8,9 @@
     --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
     --field: #fff; --accent: #0a84ff;
     --ease: 150ms ease;
+    /* Réglables par config.txt (style() remplace #user) */
+    --bar-h: 40px; --font-size: 12px; --tab-max: 220px; --tab-justify: flex-start;
+    --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -17,26 +20,26 @@
     }
   }
   * { margin: 0; box-sizing: border-box; }
-  /* La webview fait 40 px, plus la hauteur des suggestions pendant la saisie. */
+  /* La webview fait la hauteur de la barre, plus celle des suggestions pendant la saisie. */
   html { height: 100%; overflow: hidden; background: var(--bg); }
   /* Îlot : autour de lui, la page doit rester visible. Un fond « transparent » ne suffit pas :
      WebKit peint alors le fond par défaut du document, opaque en mode sombre. Un fond non nul
      mais invisible (alpha 1/255) garde la vue réellement transparente, en clair comme en sombre. */
   html.list:not(.blank) { background: rgb(128 128 128 / .004); }
   body {
-    height: 40px;
+    height: var(--bar-h);
     display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
     background: var(--bg); color: var(--fg); border-bottom: 1px solid var(--line);
-    font: 12px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font: var(--font-size)/1 var(--font);
     -webkit-user-select: none; user-select: none; cursor: default;
   }
   html.mac body { padding-left: 80px; } /* place des feux tricolores */
   html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
 
   /* Onglets : parts égales, titre centré, ni bordure ni fond au repos */
-  #tabs { display: flex; gap: 2px; flex: 1; min-width: 0; height: 100%; align-items: center; }
+  #tabs { display: flex; gap: 2px; flex: 1; min-width: 0; height: 100%; align-items: center; justify-content: var(--tab-justify); }
   .t {
-    position: relative; flex: 1 1 0; min-width: 0; max-width: 220px; height: 28px;
+    position: relative; flex: 1 1 0; min-width: 0; max-width: var(--tab-max); height: 28px;
     display: flex; align-items: center; padding: 0 24px; border-radius: 7px;
     transition: background var(--ease);
   }
@@ -88,13 +91,13 @@
   }
   #url, #ghost {
     position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 12px; border: 0; outline: none;
-    font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: none; color: var(--fg);
+    font: calc(var(--font-size) + 1px) var(--font); background: none; color: var(--fg);
   }
   #url::placeholder { color: var(--muted); }
   #ghost { display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
   #typed { color: transparent; }
   #rest { color: var(--muted); }
-  html.edit #tabs, html.edit #new { display: none; }
+  html.edit #tabs, html.edit #new, html.edit #note { display: none; }
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
 
@@ -102,11 +105,11 @@
      - html.blank (onglet vide) : dans l'espace vide de la page, sans cadre, même fond qu'elle,
        texte des lignes à l'aplomb du texte du champ ;
      - sinon : îlot flottant sous la barre, aligné sur le champ, 720 px au plus. */
-  #list { display: none; position: fixed; top: 40px; font-size: 13px; background: var(--bg); }
+  #list { display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px); background: var(--bg); }
   html.list #list { display: block; }
   html.blank #list { left: 0; right: 0; padding: 8px 16px 12px calc(var(--x, 92px) - 30px); }
   html:not(.blank) #list {
-    top: 46px; left: var(--l, 8px); width: var(--w, 720px); padding: 6px;
+    top: calc(var(--bar-h) + 6px); left: var(--l, 8px); width: var(--w, 720px); padding: 6px;
     border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
   @media (prefers-color-scheme: dark) { html:not(.blank) #list { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
@@ -119,11 +122,22 @@
   .h { flex: 1 1 0; min-width: 0; margin-left: 12px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
   .h:empty { display: none; }
   mark { background: none; color: inherit; font-weight: 500; }
-</style></head>
+
+  /* Message discret (configuration rechargée, valeur invalide) : à droite, dans la barre. */
+  #note {
+    display: none; flex: 0 1 auto; min-width: 0; max-width: 45%; height: 22px; padding: 0 10px; border-radius: 11px;
+    align-items: center; gap: 6px; background: var(--on); color: var(--fg); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: in 150ms ease;
+  }
+  #note span { overflow: hidden; text-overflow: ellipsis; }
+  #note.err::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #ff9f0a; }
+  html.note #note { display: flex; }
+</style><style id="user"></style></head>
 <body>
   <div id="tabs"></div>
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
-  <button id="new" title="Nouvel onglet (⌘T)"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
+  <div id="note" title="Cliquer pour fermer"><span></span></div>
+  <button id="new" title="Nouvel onglet"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
   <div id="list"></div>
   <template id="row"><div class="s"><span class="i"><svg class="i1" width="14" height="14"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2l3.3 3.3"/></svg><svg class="i2" width="14" height="14"><rect x="1.5" y="2.5" width="11" height="9" rx="2"/><path d="M1.5 5.5h11"/></svg></span><span class="a"></span><span class="h"></span></div></template>
   <template id="tpl"><div class="t"><span class="l"></span><span class="d" title="Bloqueur désactivé sur ce site"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
@@ -133,6 +147,26 @@
   const list = $('list'), rowTpl = $('row').content.firstElementChild;
   const send = m => window.ipc.postMessage(m);
   if (/Mac/.test(navigator.userAgent)) root.classList.add('mac');
+  // Hauteur de la barre (bar-height), lue dans le CSS.
+  let BAR = 40;
+  const barHeight = () => { BAR = parseFloat(getComputedStyle(root).getPropertyValue('--bar-h')) || 40; };
+
+  // style(css) : apparence de config.txt (variables, couleurs par thème), appelé par Rust.
+  window.style = css => { $('user').textContent = css; barHeight(); if (shown) place(); };
+
+  // notice(texte, erreur) : petit message à droite de la barre, effacé après quelques secondes.
+  let noteTimer = 0;
+  const note = $('note');
+  const hideNote = () => { root.classList.remove('note'); clearTimeout(noteTimer); };
+  window.notice = (text, error) => {
+    note.firstChild.textContent = text; // texte brut
+    note.title = text + ' (cliquer pour fermer)';
+    note.classList.toggle('err', !!error);
+    root.classList.add('note');
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(hideNote, error ? 10000 : 3000);
+  };
+  note.addEventListener('click', hideNote);
 
   let full = ''; // URL complète de l'onglet actif
   const host = u => {
@@ -157,7 +191,7 @@
     shown = on;
     root.classList.toggle('list', on);
     const bottom = list.getBoundingClientRect().bottom;
-    const h = on ? Math.ceil(bottom) - 40 + (root.classList.contains('blank') ? 0 : SHADOW) : 0;
+    const h = on ? Math.ceil(bottom) - BAR + (root.classList.contains('blank') ? 0 : SHADOW) : 0;
     if (h !== sentH) { sentH = h; send('list:' + h); }
   };
   const closeList = () => { rows = []; rowsFor = null; showList(false); };
@@ -306,8 +340,8 @@
   });
   $('new').addEventListener('click', newTab);
 
-  // Zone vide de la barre (les 40 px du haut, hors éléments interactifs).
-  const empty = e => e.clientY < 40 && !e.target.closest('input, button, .t, #field, #list');
+  // Zone vide de la barre (sa hauteur, hors éléments interactifs).
+  const empty = e => e.clientY < BAR && !e.target.closest('input, button, .t, #field, #list, #note');
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
   document.addEventListener('mousedown', e => {
     if (e.button !== 0 || !empty(e)) return;
@@ -315,14 +349,14 @@
   });
   // Sous la barre, hors des suggestions (marges de l'îlot) : un clic ferme la saisie.
   document.addEventListener('mousedown', e => {
-    if (e.clientY >= 40 && !e.target.closest('#list')) { e.preventDefault(); url.blur(); }
+    if (e.clientY >= BAR && !e.target.closest('#list')) { e.preventDefault(); url.blur(); }
   });
   // Clic molette dans le vide de la barre : nouvel onglet (comme ⌘T). Sur un onglet, il le
   // ferme (handler des onglets). mousedown bloqué : pas de défilement automatique.
   document.addEventListener('mousedown', e => { if (e.button === 1 && empty(e)) e.preventDefault(); });
   document.addEventListener('auxclick', e => { if (e.button === 1 && empty(e)) newTab(); });
 
-  // Raccourcis (⌘T, ⌘W, ⌘L, ⌘1-9) : gérés par le menu natif côté Rust.
+  // Raccourcis (keybind de config.txt) : gérés par le menu natif côté Rust.
 
   // render(urls, actif[, titres][, chargement][, déchargés][, exceptions][, vide]) : les cinq
   // derniers sont optionnels ; « vide » = l'onglet actif est un nouvel onglet.
@@ -342,4 +376,6 @@
       t.title = label;
     });
   };
+
+  send('ready'); // Rust répond par style() puis render()
 </script></body></html>

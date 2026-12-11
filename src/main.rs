@@ -1,17 +1,21 @@
 mod adblock;
+mod config;
 mod guard;
 mod history;
 mod settings;
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     fmt::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, Instant},
+    sync::RwLock,
+    time::{Duration, Instant, SystemTime},
 };
 
 use adblock::Blocker;
+use config::{Action, Config, ENGINES, ThemePref};
 use guard::{Guard, Trust};
 use history::History;
 
@@ -29,20 +33,22 @@ use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder,
 };
 
-const BAR_H: f64 = 40.0;
 /// Pages locales. Sous Windows, wry les sert en http://plume.<nom>/ (réécriture de with_url) :
 /// local_page() reconnaît les deux formes.
 const NEWTAB: &str = "plume://newtab";
 const SETTINGS: &str = "plume://settings";
-/// Délai par défaut avant déchargement d'un onglet inactif (minutes).
-const UNLOAD_AFTER_MIN: u64 = 5;
 /// Intervalle de vérification des onglets à décharger.
 const UNLOAD_CHECK: Duration = Duration::from_secs(30);
 /// Délai d'écriture groupée de l'historique après une visite.
 const HISTORY_FLUSH: Duration = Duration::from_secs(30);
-/// Suggestions sous la barre, dont au plus MAX_TAB_SUGGESTIONS onglets ouverts.
-const MAX_SUGGESTIONS: usize = 8;
+/// Au plus MAX_TAB_SUGGESTIONS onglets ouverts parmi les suggestions (suggestions-max).
 const MAX_TAB_SUGGESTIONS: usize = 3;
+/// Niveaux de zoom d'une page (zoom_in, zoom_out, zoom_reset = 1).
+const ZOOMS: &[f64] = &[0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+/// CSS d'apparence (config) et texte du nouvel onglet, lus par le gestionnaire plume:// (qui
+/// peut tourner sur un autre fil, d'où le verrou).
+static PAGES: RwLock<(String, String)> = RwLock::new((String::new(), String::new()));
 
 enum Msg {
     Navigate(String),
@@ -73,6 +79,10 @@ enum Msg {
     OpenSettings,
     /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
     Settings(settings::Setting),
+    /// Action du menu ou d'un raccourci (keybind).
+    Action(Action),
+    /// La barre a fini de charger : elle attend son apparence et ses onglets.
+    BarReady,
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -93,6 +103,8 @@ struct Tab {
     loading: bool,
     /// Dernier instant où l'onglet était l'onglet actif.
     last_active: Instant,
+    /// Zoom de la page (1 = 100 %), réappliqué quand l'onglet est recréé.
+    zoom: f64,
 }
 
 impl Tab {
@@ -106,6 +118,7 @@ impl Tab {
             fresh_title: false,
             loading: true,
             last_active: Instant::now(),
+            zoom: 1.0,
         }
     }
 }
@@ -127,33 +140,96 @@ fn tabs_to_unload(
         .collect()
 }
 
-/// Fond de fenêtre, identique à `--bg` dans bar.html : pas de flash blanc.
-fn bg_color(theme: Theme) -> (u8, u8, u8, u8) {
-    match theme {
-        Theme::Dark => (30, 30, 32, 255),
-        _ => (240, 240, 242, 255),
+/// Fond de fenêtre, identique à `--bg` dans bar.html (ou à la couleur de la config) : pas de
+/// flash blanc.
+fn bg_color(theme: Theme, cfg: &Config) -> (u8, u8, u8, u8) {
+    let (palette, builtin) = match theme {
+        Theme::Dark => (&cfg.dark, (30, 30, 32)),
+        _ => (&cfg.light, (240, 240, 242)),
+    };
+    let config::Rgb(r, g, b) = palette.background.unwrap_or(config::Rgb(builtin.0, builtin.1, builtin.2));
+    (r, g, b, 255)
+}
+
+/// Thème affiché par une fenêtre : celui de la config, sinon celui du système.
+fn effective_theme(window: &Window, pref: ThemePref) -> Theme {
+    match pref {
+        ThemePref::Light => Theme::Light,
+        ThemePref::Dark => Theme::Dark,
+        ThemePref::System => window.theme(),
     }
 }
 
-/// Moteurs de recherche : nom dans le fichier de config → préfixe de requête.
-/// Le premier est celui par défaut.
-/// (nom dans config.txt, nom affiché, préfixe de requête).
-const ENGINES: &[(&str, &str, &str)] = &[
-    ("google", "Google", "https://www.google.com/search?q="),
-    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
-    ("brave", "Brave Search", "https://search.brave.com/search?q="),
-    ("startpage", "Startpage", "https://www.startpage.com/sp/search?query="),
-    ("ecosia", "Ecosia", "https://www.ecosia.org/search?q="),
-];
-
-/// Nom affiché du moteur dont `search` est le préfixe de requête.
-fn engine_label(search: &str) -> &'static str {
-    ENGINES.iter().find(|e| e.2 == search).map_or("le moteur de recherche", |e| e.1)
+/// CSS d'apparence commun à la barre et aux pages plume:// : variables, puis couleurs par
+/// thème. Valeurs déjà validées (couleurs hex, police sans caractère spécial).
+fn appearance_css(c: &Config) -> String {
+    let mut css = format!(
+        ":root{{--bar-h:{}px;--font-size:{}px;--tab-max:{}px;--tab-justify:{}",
+        c.bar_height,
+        c.font_size,
+        c.tab_max_width,
+        if c.tab_center { "center" } else { "flex-start" }
+    );
+    if !c.font_family.is_empty() {
+        let _ = write!(css, ";--font:{}, -apple-system, BlinkMacSystemFont, system-ui, sans-serif", c.font_family);
+    }
+    css.push('}');
+    let vars = |p: &config::Palette| {
+        let mut v = String::new();
+        for (name, color) in [("bg", p.background), ("fg", p.foreground), ("accent", p.accent)] {
+            if let Some(color) = color {
+                let _ = write!(v, "--{name}:{};", color.css());
+            }
+        }
+        v
+    };
+    for (scheme, p) in [("light", &c.light), ("dark", &c.dark)] {
+        let v = vars(p);
+        if !v.is_empty() {
+            let _ = write!(css, "@media (prefers-color-scheme: {scheme}){{:root{{{v}}}}}");
+        }
+    }
+    if !c.show_new_tab_button {
+        css.push_str("#new{display:none}");
+    }
+    css
 }
 
-/// Page de résultats d'un des moteurs connus : jamais enregistrée dans l'historique.
-fn is_search_url(url: &str) -> bool {
-    ENGINES.iter().any(|e| url.starts_with(e.2))
+/// Texte brut glissé dans du HTML.
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Apparence et texte du nouvel onglet pour les pages plume:// ; `true` si ça a changé.
+fn set_pages(c: &Config) -> bool {
+    let pages = (appearance_css(c), c.newtab_text.clone());
+    let mut current = PAGES.write().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *current, pages) != *current
+}
+
+/// Page plume:// avec l'apparence de la config.
+fn local_html(page: &str) -> String {
+    let pages = PAGES.read().unwrap_or_else(|e| e.into_inner());
+    page.replace("/*CSS*/", &pages.0).replace("<!--TEXT-->", &html_escape(&pages.1))
+}
+
+/// URL de recherche : {q} remplacé par le texte encodé.
+fn search_url(template: &str, q: &str) -> String {
+    template.replace("{q}", &urlencoding::encode(q))
+}
+
+/// Nom affiché du moteur : celui de ENGINES, sinon le domaine de l'URL personnalisée.
+fn engine_label(template: &str) -> String {
+    match ENGINES.iter().find(|e| e.2 == template) {
+        Some(e) => e.1.into(),
+        None => adblock::host(template).unwrap_or_else(|| "le moteur de recherche".into()),
+    }
+}
+
+/// Page de résultats d'un moteur (prédéfini ou actuel) : jamais enregistrée dans l'historique.
+fn is_search_url(url: &str, template: &str) -> bool {
+    let prefix = |t: &str| t.split("{q}").next().unwrap_or(t).to_owned();
+    ENGINES.iter().map(|e| prefix(e.2)).chain([prefix(template)]).any(|p| !p.is_empty() && url.starts_with(&p))
 }
 
 /// Dossier Plume dans `base` : « Plume », ou « plume » sous Linux.
@@ -172,72 +248,6 @@ fn data_dir() -> Option<PathBuf> {
     plume_dir(dirs::data_dir())
 }
 
-/// Valeurs des lignes `<key> = <valeur>` de config.txt, dans l'ordre du fichier.
-fn config_values<'a>(config: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
-    config
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .filter(move |(k, _)| k.trim() == key)
-        .map(|(_, v)| v.trim())
-}
-
-/// Lit une ligne `search = <moteur>` (la dernière valide l'emporte) ;
-/// Google si la ligne manque. Un moteur inconnu est signalé puis ignoré.
-fn search_engine(config: &str) -> &'static str {
-    let mut engine = ENGINES[0].2;
-    for value in config_values(config, "search") {
-        let value = value.to_ascii_lowercase();
-        match ENGINES.iter().find(|e| e.0 == value) {
-            Some(e) => engine = e.2,
-            None => {
-                let known: Vec<_> = ENGINES.iter().map(|e| e.0).collect();
-                eprintln!(
-                    "plume: moteur de recherche inconnu « {value} » dans config.txt, ignoré (valeurs possibles : {})",
-                    known.join(", ")
-                );
-            }
-        }
-    }
-    engine
-}
-
-/// Lit `<key> = on|off` (la dernière valide l'emporte) ; « on » par défaut.
-fn switch(config: &str, key: &str) -> bool {
-    let mut on = true;
-    for value in config_values(config, key) {
-        match value.to_ascii_lowercase().as_str() {
-            "on" => on = true,
-            "off" => on = false,
-            _ => eprintln!("plume: valeur « {value} » invalide pour {key} dans config.txt, ignorée (on ou off)"),
-        }
-    }
-    on
-}
-
-fn adblock_enabled(config: &str) -> bool {
-    switch(config, "adblock")
-}
-
-/// `history = off` : rien n'est enregistré (l'historique existant reste proposé).
-fn history_enabled(config: &str) -> bool {
-    switch(config, "history")
-}
-
-/// Lit `unload_after = <minutes>` (la dernière valide l'emporte) ; 5 par défaut,
-/// 0 désactive le déchargement (`None`). Une valeur invalide est signalée puis ignorée.
-fn unload_after(config: &str) -> Option<Duration> {
-    let mut minutes = UNLOAD_AFTER_MIN;
-    for value in config_values(config, "unload_after") {
-        match value.parse::<u64>() {
-            Ok(m) => minutes = m,
-            Err(_) => eprintln!(
-                "plume: valeur « {value} » invalide pour unload_after dans config.txt, ignorée (nombre de minutes attendu, 0 = désactivé)"
-            ),
-        }
-    }
-    (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
-}
-
 /// Page locale (« newtab » ou « settings ») affichée par cette URL.
 pub(crate) fn local_page(url: &str) -> Option<&'static str> {
     let rest = url
@@ -251,25 +261,25 @@ pub(crate) fn is_newtab(url: &str) -> bool {
     local_page(url) == Some("newtab")
 }
 
-fn bar_rect(w: f64) -> Rect {
+fn bar_rect(w: f64, bar_h: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
-        size: LogicalSize::new(w, BAR_H).into(),
+        size: LogicalSize::new(w, bar_h).into(),
     }
 }
 
 /// Barre agrandie de `list` px pour la liste de suggestions (sans dépasser la fenêtre).
-fn bar_bounds(w: f64, h: f64, list: f64) -> Rect {
+fn bar_bounds(w: f64, h: f64, list: f64, bar_h: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
-        size: LogicalSize::new(w, (BAR_H + list).min(h.max(BAR_H))).into(),
+        size: LogicalSize::new(w, (bar_h + list).min(h.max(bar_h))).into(),
     }
 }
 
-fn content_rect(w: f64, h: f64) -> Rect {
+fn content_rect(w: f64, h: f64, bar_h: f64) -> Rect {
     Rect {
-        position: LogicalPosition::new(0.0, BAR_H).into(),
-        size: LogicalSize::new(w, (h - BAR_H).max(0.0)).into(),
+        position: LogicalPosition::new(0.0, bar_h).into(),
+        size: LogicalSize::new(w, (h - bar_h).max(0.0)).into(),
     }
 }
 
@@ -278,9 +288,9 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (s.width, s.height)
 }
 
-/// Pages enregistrées dans l'historique : http(s), hors nouvel onglet et pages de résultats.
-fn records(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://")) && local_page(url).is_none() && !is_search_url(url)
+/// Pages enregistrées dans l'historique : http(s), hors pages plume:// et pages de résultats.
+fn records(url: &str, search: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && local_page(url).is_none() && !is_search_url(url, search)
 }
 
 /// Le texte tapé est une adresse (sinon c'est une recherche) : même règle que `normalize`.
@@ -296,7 +306,7 @@ fn normalize(input: &str, search: &str) -> String {
     } else if is_address(s) {
         format!("https://{s}")
     } else {
-        format!("{search}{}", urlencoding::encode(s))
+        search_url(search, s)
     }
 }
 
@@ -330,82 +340,163 @@ fn parse_ipc(body: &str) -> Option<Msg> {
         _ if body == "close" => Msg::CloseTab,
         _ if body == "drag" => Msg::Drag,
         _ if body == "zoom" => Msg::Zoom,
+        _ if body == "ready" => Msg::BarReady,
         _ => return None,
     })
 }
 
-/// Menu natif : ses raccourcis marchent quel que soit le webview qui a le focus,
-/// et les items Édition prédéfinis font marcher copier/coller dans les pages.
 /// Libellés de l'item du bloqueur selon l'état du site.
 const ADBLOCK_OFF: &str = "Désactiver le bloqueur sur ce site";
 const ADBLOCK_ON: &str = "Réactiver le bloqueur sur ce site";
 
-fn build_menu() -> (Menu, MenuItem) {
-    let item = |id: &str, text: &str, accel: &str| MenuItem::with_id(id, text, true, accel.parse().ok());
-    let file = Submenu::with_items(
-        "Fichier",
-        true,
-        &[
-            &item("new", "Nouvel onglet", "CmdOrCtrl+T"),
-            &item("close", "Fermer l'onglet", "CmdOrCtrl+W"),
-            &PredefinedMenuItem::separator(),
-            &item("url", "Ouvrir la barre d'adresse", "CmdOrCtrl+L"),
-        ],
-    )
-    .expect("menu Fichier");
-    let adblock = item("adblock", ADBLOCK_OFF, "CmdOrCtrl+Shift+B");
-    file.append_items(&[&PredefinedMenuItem::separator(), &adblock]).expect("menu Fichier");
-    #[cfg(not(target_os = "macos"))]
-    file.append_items(&[
-        &PredefinedMenuItem::separator(),
-        &item("settings", "Réglages…", "CmdOrCtrl+Comma"),
-        &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::quit(Some("Quitter")),
-    ])
-    .expect("menu Fichier");
-    let edit = Submenu::with_items(
-        "Édition",
-        true,
-        &[
-            &PredefinedMenuItem::undo(Some("Annuler")),
-            &PredefinedMenuItem::redo(Some("Rétablir")),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::cut(Some("Couper")),
-            &PredefinedMenuItem::copy(Some("Copier")),
-            &PredefinedMenuItem::paste(Some("Coller")),
-            &PredefinedMenuItem::select_all(Some("Tout sélectionner")),
-        ],
-    )
-    .expect("menu Édition");
-    let tabs = Submenu::new("Onglets", true);
-    for n in 1..=9 {
-        let _ = tabs.append(&item(&format!("tab:{}", n - 1), &format!("Onglet {n}"), &format!("CmdOrCtrl+{n}")));
+/// Libellé d'une action dans le menu.
+fn action_label(a: Action) -> String {
+    match a {
+        Action::NewTab => "Nouvel onglet",
+        Action::CloseTab => "Fermer l'onglet",
+        Action::FocusAddressBar => "Ouvrir la barre d'adresse",
+        Action::NextTab => "Onglet suivant",
+        Action::PreviousTab => "Onglet précédent",
+        Action::GotoTab(n) => return format!("Onglet {n}"),
+        Action::NewPrivateWindow => "Nouvelle fenêtre privée",
+        Action::OpenSettings => "Réglages…",
+        Action::ReloadConfig => "Recharger la configuration",
+        Action::ToggleAdblockSite => ADBLOCK_OFF,
+        Action::Reload => "Recharger la page",
+        Action::Back => "Précédent",
+        Action::Forward => "Suivant",
+        Action::ZoomIn => "Zoom avant",
+        Action::ZoomOut => "Zoom arrière",
+        Action::ZoomReset => "Taille réelle",
+        Action::OpenMenu => "Ouvrir le menu",
     }
+    .into()
+}
 
-    let menu = Menu::new();
-    #[cfg(target_os = "macos")]
-    {
-        let about = muda::AboutMetadata {
-            name: Some("Plume".into()),
-            version: Some(env!("CARGO_PKG_VERSION").into()),
-            ..Default::default()
+/// Menu natif : ses raccourcis (keybind) marchent quel que soit le webview qui a le focus,
+/// sans JavaScript dans les pages, et les items Édition prédéfinis font marcher
+/// copier/coller. Une action = un item ; ses raccourcis suivants vont dans « Autres raccourcis ».
+struct Menus {
+    menu: Menu,
+    items: Vec<(Action, MenuItem)>,
+    extra: Submenu,
+    extra_items: Vec<MenuItem>,
+    extra_shown: bool,
+}
+
+impl Menus {
+    fn new() -> Menus {
+        let mut items: Vec<(Action, MenuItem)> = Vec::new();
+        let mut item = |a: Action| {
+            let it = MenuItem::with_id(a.name(), action_label(a), true, None);
+            items.push((a, it.clone()));
+            it
         };
-        let app = Submenu::with_items(
-            "Plume",
+        let sep = PredefinedMenuItem::separator;
+        let file = Submenu::with_items(
+            "Fichier",
             true,
             &[
-                &PredefinedMenuItem::about(Some("À propos de Plume"), Some(about)),
-                &PredefinedMenuItem::separator(),
-                &item("settings", "Réglages…", "CmdOrCtrl+Comma"),
-                &PredefinedMenuItem::separator(),
-                &PredefinedMenuItem::quit(Some("Quitter Plume")),
+                &item(Action::NewTab),
+                &item(Action::CloseTab),
+                &sep(),
+                &item(Action::FocusAddressBar),
+                &sep(),
+                &item(Action::ToggleAdblockSite),
             ],
         )
-        .expect("menu Plume");
-        let _ = menu.append(&app);
+        .expect("menu Fichier");
+        #[cfg(not(target_os = "macos"))]
+        file.append_items(&[
+            &sep(),
+            &item(Action::OpenSettings),
+            &item(Action::ReloadConfig),
+            &sep(),
+            &PredefinedMenuItem::quit(Some("Quitter")),
+        ])
+        .expect("menu Fichier");
+        let edit = Submenu::with_items(
+            "Édition",
+            true,
+            &[
+                &PredefinedMenuItem::undo(Some("Annuler")),
+                &PredefinedMenuItem::redo(Some("Rétablir")),
+                &sep(),
+                &PredefinedMenuItem::cut(Some("Couper")),
+                &PredefinedMenuItem::copy(Some("Copier")),
+                &PredefinedMenuItem::paste(Some("Coller")),
+                &PredefinedMenuItem::select_all(Some("Tout sélectionner")),
+            ],
+        )
+        .expect("menu Édition");
+        let view = Submenu::with_items(
+            "Présentation",
+            true,
+            &[&item(Action::Reload), &sep(), &item(Action::ZoomIn), &item(Action::ZoomOut), &item(Action::ZoomReset)],
+        )
+        .expect("menu Présentation");
+        let nav = Submenu::with_items("Navigation", true, &[&item(Action::Back), &item(Action::Forward)]).expect("menu Navigation");
+        let tabs = Submenu::with_items("Onglets", true, &[&item(Action::NextTab), &item(Action::PreviousTab), &sep()])
+            .expect("menu Onglets");
+        for n in 1..=9 {
+            let _ = tabs.append(&item(Action::GotoTab(n)));
+        }
+
+        let menu = Menu::new();
+        #[cfg(target_os = "macos")]
+        {
+            let about = muda::AboutMetadata {
+                name: Some("Plume".into()),
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+                ..Default::default()
+            };
+            let app = Submenu::with_items(
+                "Plume",
+                true,
+                &[
+                    &PredefinedMenuItem::about(Some("À propos de Plume"), Some(about)),
+                    &sep(),
+                    &item(Action::OpenSettings),
+                    &item(Action::ReloadConfig),
+                    &sep(),
+                    &PredefinedMenuItem::quit(Some("Quitter Plume")),
+                ],
+            )
+            .expect("menu Plume");
+            let _ = menu.append(&app);
+        }
+        let _ = menu.append_items(&[&file, &edit, &view, &nav, &tabs]);
+        Menus { menu, items, extra: Submenu::new("Autres raccourcis", true), extra_items: Vec::new(), extra_shown: false }
     }
-    let _ = menu.append_items(&[&file, &edit, &tabs]);
-    (menu, adblock)
+
+    fn item(&self, a: Action) -> Option<&MenuItem> {
+        self.items.iter().find(|(x, _)| *x == a).map(|(_, it)| it)
+    }
+
+    /// Raccourcis de la config : le premier de chaque action sur son item, les suivants dans
+    /// « Autres raccourcis » (affiché seulement s'il y en a).
+    fn apply_keybinds(&mut self, cfg: &Config) {
+        for (a, it) in &self.items {
+            let _ = it.set_accelerator(cfg.keybind(*a).map(|b| b.accel));
+        }
+        for it in self.extra_items.drain(..) {
+            let _ = self.extra.remove(&it);
+        }
+        for (n, b) in cfg.keybinds.iter().enumerate() {
+            let Some(main) = self.item(b.action) else { continue };
+            if cfg.keybind(b.action).is_some_and(|first| first.accel == b.accel) {
+                continue;
+            }
+            let it = MenuItem::with_id(format!("{}#{n}", b.action.name()), main.text(), true, Some(b.accel));
+            let _ = self.extra.append(&it);
+            self.extra_items.push(it);
+        }
+        let want = !self.extra_items.is_empty();
+        if want != self.extra_shown {
+            let _ = if want { self.menu.append(&self.extra) } else { self.menu.remove(&self.extra) };
+            self.extra_shown = want;
+        }
+    }
 }
 
 /// Met l'item du bloqueur en phase avec le site de l'onglet actif.
@@ -425,16 +516,11 @@ fn load(tab: &Tab, url: &str) {
     }
 }
 
-fn open_tab(
-    window: &Window,
-    proxy: &Proxy,
-    blocker: &Rc<Blocker>,
-    id: u32,
-    url: &str,
-) -> wry::Result<(WebView, Rc<Guard>)> {
+fn open_tab(window: &Window, app: &Shared, id: u32, url: &str) -> wry::Result<(WebView, Rc<Guard>)> {
     let (w, h) = logical_size(window);
+    let proxy = &app.proxy;
     let (p, pt, ps, pn) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
-    let hook = blocker.hook();
+    let hook = app.blocker.hook();
     let nav_hook = hook.clone();
     let guard = Rc::new(Guard::default());
     if guard::is_internal(url) {
@@ -444,9 +530,9 @@ fn open_tab(
     let view = WebViewBuilder::new()
         .with_custom_protocol("plume".into(), |_, req| {
             let (status, body) = match local_page(&req.uri().to_string()) {
-                Some("newtab") => (200, include_str!("newtab.html")),
-                Some("settings") => (200, include_str!("settings.html")),
-                _ => (404, ""),
+                Some("newtab") => (200, local_html(include_str!("newtab.html"))),
+                Some("settings") => (200, local_html(include_str!("settings.html"))),
+                _ => (404, String::new()),
             };
             Response::builder()
                 .status(status)
@@ -454,7 +540,7 @@ fn open_tab(
                 // Jamais intégrée dans un cadre (ni par un site, ni par une autre page).
                 .header("X-Frame-Options", "DENY")
                 .header("Content-Security-Policy", "frame-ancestors 'none'")
-                .body(Cow::Borrowed(body.as_bytes()))
+                .body(Cow::Owned(body.into_bytes()))
                 .expect("réponse plume://")
         })
         // Pages plume:// : seulement à la demande de Plume ou depuis une autre page plume://.
@@ -469,7 +555,7 @@ fn open_tab(
             NewWindowResponse::Deny
         })
         .with_url(url)
-        .with_bounds(content_rect(w, h))
+        .with_bounds(content_rect(w, h, app.bar_h.get()))
         // Builds de debug : pages inspectables depuis Safari (menu Développement › Plume).
         .with_devtools(cfg!(debug_assertions))
         .with_on_page_load_handler(move |ev, url| {
@@ -497,7 +583,10 @@ fn open_tab(
                 let _ = ps.send_event(Ev(None, Msg::Settings(s)));
             }
         })
-        .build_as_child(window)?;
+        ;
+    #[cfg(target_os = "windows")]
+    let view = wry::WebViewBuilderExtWindows::with_theme(view, wry_theme(app.theme.get()));
+    let view = view.build_as_child(window)?;
     hook.bind(&view);
     Ok((view, guard))
 }
@@ -509,8 +598,8 @@ fn hide(tab: &Tab) {
 }
 
 /// Affiche un onglet, en recréant son webview s'il était déchargé.
-fn show(tab: &mut Tab, window: &Window, proxy: &Proxy, blocker: &Rc<Blocker>) {
-    if wake(tab, window, proxy, blocker)
+fn show(tab: &mut Tab, window: &Window, app: &Shared) {
+    if wake(tab, window, app)
         && let Some(view) = &tab.view
     {
         let _ = view.set_visible(true);
@@ -518,10 +607,13 @@ fn show(tab: &mut Tab, window: &Window, proxy: &Proxy, blocker: &Rc<Blocker>) {
 }
 
 /// Recrée le webview d'un onglet déchargé (il apparaît visible). `false` si la création échoue.
-fn wake(tab: &mut Tab, window: &Window, proxy: &Proxy, blocker: &Rc<Blocker>) -> bool {
+fn wake(tab: &mut Tab, window: &Window, app: &Shared) -> bool {
     if tab.view.is_none() {
-        match open_tab(window, proxy, blocker, tab.id, &tab.url) {
+        match open_tab(window, app, tab.id, &tab.url) {
             Ok((view, guard)) => {
+                if tab.zoom != 1.0 {
+                    let _ = view.zoom(tab.zoom);
+                }
                 tab.view = Some(view);
                 tab.guard = guard;
                 tab.loading = true;
@@ -555,7 +647,7 @@ type Suggestion = (&'static str, String, String, String);
 
 /// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
 /// ouverts qui correspondent, puis l'historique classé par pertinence.
-fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &History, now: u64) -> Vec<Suggestion> {
+fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &History, now: u64, max: usize) -> Vec<Suggestion> {
     let text = text.trim();
     let mut out: Vec<Suggestion> = Vec::new();
     if text.is_empty() {
@@ -566,13 +658,13 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         out.push(("go", display_url(&url), String::new(), url));
     }
     // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
-    let query = format!("{search}{}", urlencoding::encode(text));
-    out.push(("search", text.into(), engine_label(search).into(), query));
+    out.push(("search", text.into(), engine_label(search), search_url(search, text)));
 
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     let mut open: Vec<&str> = Vec::new();
+    let tab_room = MAX_TAB_SUGGESTIONS.min(max.saturating_sub(out.len()));
     for (i, t) in tabs.iter().enumerate() {
-        if open.len() == MAX_TAB_SUGGESTIONS {
+        if open.len() == tab_room {
             break;
         }
         let hay = format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase());
@@ -582,7 +674,8 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
         }
     }
 
-    let room = MAX_SUGGESTIONS.saturating_sub(out.len());
+    out.truncate(max);
+    let room = max.saturating_sub(out.len());
     let found = history.search(text, room + open.len(), now);
     for e in found.into_iter().filter(|e| !open.contains(&e.url.as_str())).take(room) {
         out.push(("hist", display_url(&e.url), e.title.clone(), e.url.clone()));
@@ -745,17 +838,17 @@ impl Win {
     }
 
     /// Barre et pages recalées sur la taille de la fenêtre.
-    fn relayout(&self) {
+    fn relayout(&self, bar_h: f64) {
         let (w, h) = logical_size(&self.window);
-        let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay));
+        let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay, bar_h));
         for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
-            let _ = view.set_bounds(content_rect(w, h));
+            let _ = view.set_bounds(content_rect(w, h, bar_h));
         }
     }
 
     /// Ouvre `url` dans un nouvel onglet, qui devient l'onglet actif.
     fn open(&mut self, app: &Shared, id: u32, url: &str) -> bool {
-        match open_tab(&self.window, &app.proxy, &app.blocker, id, url) {
+        match open_tab(&self.window, app, id, url) {
             Ok(view) => {
                 hide(&self.tabs[self.active]);
                 self.tabs.push(Tab::new(id, view, url));
@@ -771,11 +864,11 @@ impl Win {
 
     /// Bascule sur l'onglet `i` (recréé s'il était déchargé ; si ça échoue, on reste où on est).
     fn switch(&mut self, app: &Shared, i: usize) {
-        if i < self.tabs.len() && i != self.active && wake(&mut self.tabs[i], &self.window, &app.proxy, &app.blocker) {
+        if i < self.tabs.len() && i != self.active && wake(&mut self.tabs[i], &self.window, app) {
             hide(&self.tabs[self.active]);
             self.active = i;
             self.tabs[i].last_active = Instant::now();
-            show(&mut self.tabs[i], &self.window, &app.proxy, &app.blocker);
+            show(&mut self.tabs[i], &self.window, app);
         }
     }
 
@@ -789,39 +882,83 @@ impl Win {
             self.active -= 1; // même onglet actif, décalé d'un cran
         } else if i == self.active {
             self.active = self.active.min(self.tabs.len() - 1);
-            show(&mut self.tabs[self.active], &self.window, &app.proxy, &app.blocker);
+            show(&mut self.tabs[self.active], &self.window, app);
         }
     }
+
+    /// Petit message dans la barre (`error` = avertissement).
+    fn notice(&self, text: &str, error: bool) {
+        let _ = self.bar.evaluate_script(&format!("notice({},{error})", js_str(text)));
+    }
+
+    /// Thème forcé ou celui du système, et fond de fenêtre assorti.
+    fn apply_theme(&self, cfg: &Config) {
+        self.window.set_theme(match cfg.theme {
+            ThemePref::System => None,
+            ThemePref::Light => Some(Theme::Light),
+            ThemePref::Dark => Some(Theme::Dark),
+        });
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows;
+            let theme = wry_theme(cfg.theme);
+            let _ = self.bar.set_theme(theme);
+            for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                let _ = view.set_theme(theme);
+            }
+        }
+        self.window.set_background_color(Some(bg_color(effective_theme(&self.window, cfg.theme), cfg)));
+    }
+}
+
+/// Thème WebView2 (Windows) : prefers-color-scheme des pages.
+#[cfg(target_os = "windows")]
+fn wry_theme(pref: ThemePref) -> wry::Theme {
+    match pref {
+        ThemePref::System => wry::Theme::Auto,
+        ThemePref::Light => wry::Theme::Light,
+        ThemePref::Dark => wry::Theme::Dark,
+    }
+}
+
+/// Position des feux tricolores : centrés verticalement dans la barre.
+#[cfg(target_os = "macos")]
+fn traffic_lights(bar_h: f64) -> tao::dpi::LogicalPosition<f64> {
+    tao::dpi::LogicalPosition::new(14.0, 18.0 + (bar_h - 40.0) / 2.0)
 }
 
 /// Ce dont les fenêtres ont besoin pour créer des onglets.
 struct Shared {
     proxy: Proxy,
     blocker: Rc<Blocker>,
+    /// Hauteur de la barre (bar-height).
+    bar_h: Cell<f64>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))] // WebView2 : thème à la création
+    theme: Cell<ThemePref>,
 }
 
 /// Crée une fenêtre avec sa barre et un premier onglet sur `url`.
 fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, id: u32, url: &str) -> wry::Result<Win> {
+    let bar_h = app.bar_h.get();
     let builder = WindowBuilder::new()
         .with_title("Plume")
         .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
         .with_visible(false);
     // Barre de titre transparente : les feux tricolores se posent dans la barre Plume,
-    // centrés verticalement dans ses 40 px (bar.html réserve la place à gauche).
+    // centrés verticalement (bar.html réserve la place à gauche).
     #[cfg(target_os = "macos")]
     let builder = builder
         .with_titlebar_transparent(true)
         .with_fullsize_content_view(true)
         .with_title_hidden(true)
-        .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14.0, 18.0));
+        .with_traffic_light_inset(traffic_lights(bar_h));
     let window = builder.build(target).expect("fenêtre");
-    window.set_background_color(Some(bg_color(window.theme())));
 
     let (w, _) = logical_size(&window);
     let (p, wid) = (app.proxy.clone(), window.id());
     let bar = WebViewBuilder::new()
         .with_html(include_str!("bar.html"))
-        .with_bounds(bar_rect(w))
+        .with_bounds(bar_rect(w, bar_h))
         .with_transparent(true) // laisse voir le fond de fenêtre avant le premier rendu
         .with_accept_first_mouse(true) // déplacer/cliquer même quand la fenêtre est inactive
         // La barre ne quitte jamais sa page (un lien déposé dessus, par exemple).
@@ -833,8 +970,10 @@ fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, 
             if let Some(msg) = parse_ipc(req.body()) {
                 let _ = p.send_event(Ev(Some(wid), msg));
             }
-        })
-        .build_as_child(&window)?;
+        });
+    #[cfg(target_os = "windows")]
+    let bar = wry::WebViewBuilderExtWindows::with_theme(bar, wry_theme(app.theme.get()));
+    let bar = bar.build_as_child(&window)?;
 
     #[cfg(target_os = "windows")]
     {
@@ -849,32 +988,61 @@ fn create_window(target: &EventLoopWindowTarget<Ev>, app: &Shared, menu: &Menu, 
     #[cfg(target_os = "macos")]
     let _ = menu; // menu de l'application, installé une fois pour toutes
 
-    let first = open_tab(&window, &app.proxy, &app.blocker, id, url)?;
-    let win = Win { window, bar, tabs: vec![Tab::new(id, first, url)], active: 0, overlay: 0.0, fullscreen: false };
-    win.window.set_visible(true);
-    Ok(win)
+    let first = open_tab(&window, app, id, url)?;
+    Ok(Win { window, bar, tabs: vec![Tab::new(id, first, url)], active: 0, overlay: 0.0, fullscreen: false })
 }
 
-/// État de Plume : fenêtres, réglages, historique.
+/// Lit config.txt : texte et date de modification (vide si le fichier manque).
+fn read_config(path: Option<&Path>) -> (String, Option<SystemTime>) {
+    let Some(path) = path else { return (String::new(), None) };
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    (std::fs::read_to_string(path).unwrap_or_default(), mtime)
+}
+
+/// Message de la barre pour les avertissements de config.txt (le détail est dans le terminal).
+fn warnings_notice(warnings: &[String]) -> Option<String> {
+    match warnings {
+        [] => None,
+        [one] => Some(format!("config.txt, {one}")),
+        [first, ..] => Some(format!("config.txt : {} erreurs, dont {first}", warnings.len())),
+    }
+}
+
+/// Ouvre config.txt dans l'éditeur par défaut du système (créé s'il manque).
+fn open_in_editor(path: &Path) {
+    if !path.exists() {
+        let header = "# Configuration de Plume : une option par ligne, « clé = valeur ».\n\
+                      # Toutes les clés et leur valeur par défaut : plume --show-default-config\n";
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, header));
+    }
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg("-t").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = std::process::Command::new("notepad.exe").arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = cmd {
+        eprintln!("plume: impossible d'ouvrir {} : {e}", path.display());
+    }
+}
+
+/// État de Plume : fenêtres, configuration, historique.
 struct App {
     shared: Shared,
     wins: Vec<Win>,
     /// Fenêtre au premier plan : cible du menu et des raccourcis.
     focused: Option<WindowId>,
     next_id: u32,
-    search: &'static str,
-    unload: Option<Duration>,
-    adblock_on: bool,
-    record: bool,
+    cfg: Config,
     config_path: Option<PathBuf>,
+    /// Date de modification de config.txt à la dernière lecture.
+    config_mtime: Option<SystemTime>,
     history: History,
-    /// Menu natif : gardé en vie (macOS : menu de l'application ; ailleurs, installé sur chaque
-    /// fenêtre créée).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    menu: Menu,
-    adblock_item: MenuItem,
+    menus: Menus,
     next_check: Instant,
     flush_at: Option<Instant>,
+    /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
+    pending_notice: Option<String>,
 }
 
 impl App {
@@ -894,6 +1062,14 @@ impl App {
         self.next_id
     }
 
+    fn search(&self) -> &str {
+        self.cfg.search_template()
+    }
+
+    fn unload(&self) -> Option<Duration> {
+        (self.cfg.unload_after > 0).then(|| Duration::from_secs(self.cfg.unload_after * 60))
+    }
+
     fn render_all(&self) {
         for w in &self.wins {
             w.render(&self.shared.blocker);
@@ -902,14 +1078,14 @@ impl App {
 
     /// Item « bloqueur sur ce site » du menu, d'après l'onglet actif de la fenêtre au premier plan.
     fn sync_menu(&self) {
-        if let Some(w) = self.target(None).map(|i| &self.wins[i]) {
-            sync_adblock_item(&self.adblock_item, &self.shared.blocker, &w.tabs[w.active].url);
+        if let (Some(w), Some(item)) = (self.target(None).map(|i| &self.wins[i]), self.menus.item(Action::ToggleAdblockSite)) {
+            sync_adblock_item(item, &self.shared.blocker, &w.tabs[w.active].url);
         }
     }
 
     /// Déchargement : drop des webviews inactifs, on ne garde que l'URL et le titre.
     fn unload_idle(&mut self, now: Instant) {
-        let Some(after) = self.unload else { return };
+        let Some(after) = self.unload() else { return };
         if now < self.next_check {
             return;
         }
@@ -927,22 +1103,102 @@ impl App {
         }
     }
 
-    fn settings_state(&self) -> settings::State<'_> {
-        settings::State {
-            search: self.search,
-            adblock: self.adblock_on,
-            history: self.record,
-            entries: self.history.len(),
-            unload_min: self.unload.map_or(0, |d| d.as_secs() / 60),
-            allowed: self.shared.blocker.allowed(),
-        }
-    }
-
     fn send_settings(&self) {
-        let state = self.settings_state();
+        let state = settings::State {
+            search: &self.cfg.search,
+            search_url: &self.cfg.search_url,
+            config_path: self.config_path.as_ref().map_or(String::new(), |p| p.display().to_string()),
+            adblock: self.cfg.adblock,
+            history: self.cfg.history,
+            entries: self.history.len(),
+            unload_min: self.cfg.unload_after,
+            allowed: self.shared.blocker.allowed(),
+        };
         for w in &self.wins {
             send_settings(&w.tabs, &state);
         }
+    }
+
+    /// Relit config.txt et applique la configuration. `notify` : confirme dans la barre.
+    /// Les valeurs invalides sont signalées (terminal et barre) et gardent leur valeur actuelle.
+    fn reload_config(&mut self, notify: bool) {
+        let (text, mtime) = read_config(self.config_path.as_deref());
+        self.config_mtime = mtime;
+        let (cfg, warnings) = Config::parse(&text, &self.cfg);
+        for w in &warnings {
+            eprintln!("plume: config.txt, {w}");
+        }
+        self.apply_config(cfg);
+        let Some(win) = self.target(None).map(|i| &self.wins[i]) else { return };
+        match warnings_notice(&warnings) {
+            Some(text) => win.notice(&text, true),
+            None if notify => win.notice("Configuration rechargée", false),
+            None => {}
+        }
+    }
+
+    /// config.txt modifié depuis la dernière lecture (fenêtre revenue au premier plan).
+    fn config_changed(&self) -> bool {
+        read_config(self.config_path.as_deref()).1 != self.config_mtime
+    }
+
+    /// Applique une nouvelle configuration, sans redémarrer.
+    fn apply_config(&mut self, new: Config) {
+        let old = std::mem::replace(&mut self.cfg, new);
+        let c = &self.cfg;
+        self.shared.bar_h.set(c.bar_height);
+        self.shared.theme.set(c.theme);
+        let css = appearance_css(c);
+        let pages_changed = set_pages(c);
+        for w in &self.wins {
+            let _ = w.bar.evaluate_script(&format!("style({})", js_str(&css)));
+            w.apply_theme(c);
+            if c.bar_height != old.bar_height {
+                #[cfg(target_os = "macos")]
+                {
+                    use tao::platform::macos::WindowExtMacOS;
+                    w.window.set_traffic_light_inset(traffic_lights(c.bar_height));
+                }
+                w.relayout(c.bar_height);
+            }
+            // Pages plume:// servies avec l'ancienne apparence : rechargées.
+            if pages_changed {
+                for view in w.tabs.iter().filter(|t| local_page(&t.url).is_some()).filter_map(|t| t.view.as_ref()) {
+                    let _ = view.reload();
+                }
+            }
+        }
+        if c.adblock != old.adblock {
+            let blocker = &self.shared.blocker;
+            blocker.set_enabled(c.adblock);
+            start_blocker(blocker, &self.shared.proxy); // première activation
+            // Listes mises ou retirées tout de suite ; effet au prochain chargement.
+            for t in self.wins.iter().flat_map(|w| &w.tabs) {
+                if let Some(view) = &t.view {
+                    blocker.apply(view, &t.url);
+                }
+            }
+        }
+        if c.keybinds != old.keybinds {
+            self.menus.apply_keybinds(c);
+        }
+        self.send_settings();
+        self.render_all();
+        self.sync_menu();
+    }
+
+    /// Change une clé dans config.txt (commentaires et ordre gardés), puis relit le fichier.
+    fn write_config(&mut self, key: &str, value: &str) {
+        let Some(path) = self.config_path.clone() else { return };
+        let (text, _) = read_config(Some(&path));
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&path, config::set_value(&text, key, value)));
+        if let Err(e) = written {
+            eprintln!("plume: impossible d'écrire {} : {e}", path.display());
+        }
+        self.reload_config(false);
     }
 
     /// Ouvre plume://settings, ou bascule sur l'onglet qui l'affiche déjà (dans n'importe quelle
@@ -967,48 +1223,85 @@ impl App {
 
     fn apply_setting(&mut self, setting: settings::Setting) {
         use settings::Setting;
-        let on_off = |on: bool| if on { "on" } else { "off" };
-        let path = self.config_path.as_deref();
-        let blocker = &self.shared.blocker;
+        let bool_str = |on: bool| if on { "true" } else { "false" };
         match setting {
-            Setting::Get => {}
-            Setting::Search(name) => {
-                if let Some(e) = ENGINES.iter().find(|e| e.0 == name) {
-                    self.search = e.2; // prochaine recherche
-                    settings::save_config(path, "search", e.0);
+            Setting::Get => self.send_settings(),
+            Setting::Search(name) => self.write_config("search", &name), // prochaine recherche
+            Setting::Adblock(on) => self.write_config("adblock", bool_str(on)),
+            Setting::History(on) => self.write_config("history", bool_str(on)),
+            Setting::UnloadAfter(min) => self.write_config("unload-after", &min.to_string()), // prochaine vérification
+            Setting::Unallow(domain) => {
+                self.shared.blocker.unallow(&domain); // prochain chargement
+                self.send_settings();
+            }
+            Setting::ClearHistory => {
+                self.history.clear();
+                self.send_settings();
+            }
+            Setting::OpenConfig => {
+                if let Some(path) = &self.config_path {
+                    open_in_editor(path);
+                    self.config_mtime = read_config(Some(path)).1; // fichier créé : pas un changement
                 }
             }
-            Setting::Adblock(on) => {
-                self.adblock_on = on;
-                blocker.set_enabled(on);
-                start_blocker(blocker, &self.shared.proxy); // première activation
-                // Listes mises ou retirées tout de suite ; effet au prochain chargement.
-                for t in self.wins.iter().flat_map(|w| &w.tabs) {
-                    if let Some(view) = &t.view {
-                        blocker.apply(view, &t.url);
-                    }
-                }
-                settings::save_config(path, "adblock", on_off(on));
-            }
-            Setting::History(on) => {
-                self.record = on;
-                settings::save_config(path, "history", on_off(on));
-            }
-            Setting::UnloadAfter(min) => {
-                self.unload = (min > 0).then(|| Duration::from_secs(min * 60)); // prochaine vérification
-                settings::save_config(path, "unload_after", &min.to_string());
-            }
-            Setting::Unallow(domain) => blocker.unallow(&domain), // prochain chargement
-            Setting::ClearHistory => self.history.clear(),
+            Setting::ReloadConfig => self.reload_config(true),
         }
-        self.send_settings();
     }
 
-    /// Traite un message ; `target` = fenêtre visée (barre émettrice ou premier plan).
+    /// Action du menu ou d'un raccourci, pour la fenêtre `t`.
+    fn action(&mut self, t: usize, a: Action) {
+        let win = Some(self.wins[t].id());
+        let (active, count) = (self.wins[t].active, self.wins[t].tabs.len());
+        match a {
+            Action::NewTab => {
+                self.handle(win, Msg::NewTab);
+                self.handle(win, Msg::Edit(true));
+            }
+            Action::CloseTab => self.handle(win, Msg::CloseTab),
+            Action::FocusAddressBar => self.handle(win, Msg::Edit(false)),
+            Action::NextTab => self.handle(win, Msg::Switch((active + 1) % count)),
+            Action::PreviousTab => self.handle(win, Msg::Switch((active + count - 1) % count)),
+            Action::GotoTab(n) => self.handle(win, Msg::Switch(usize::from(n) - 1)),
+            Action::OpenSettings => self.handle(win, Msg::OpenSettings),
+            Action::ReloadConfig => self.reload_config(true),
+            Action::ToggleAdblockSite => self.handle(win, Msg::ToggleAdblock),
+            Action::Reload | Action::Back | Action::Forward => {
+                // Précédent/suivant peuvent mener à une page plume:// : demandé par Plume.
+                let tab = &self.wins[t].tabs[active];
+                if let Some(view) = &tab.view {
+                    tab.guard.trust(Trust::Any);
+                    let _ = match a {
+                        Action::Back => view.go_back(),
+                        Action::Forward => view.go_forward(),
+                        _ => view.reload(),
+                    };
+                }
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                let tab = &mut self.wins[t].tabs[active];
+                tab.zoom = zoom_step(tab.zoom, a);
+                if let Some(view) = &tab.view {
+                    let _ = view.zoom(tab.zoom);
+                }
+            }
+            // Fenêtre privée et menu de la barre : parties suivantes.
+            Action::NewPrivateWindow | Action::OpenMenu => {}
+        }
+    }
+
+    /// Traite un message ; `win` = fenêtre de la barre émettrice (sinon premier plan).
     fn handle(&mut self, win: Option<WindowId>, msg: Msg) {
         let Some(t) = self.target(win) else { return };
         let blocker = self.shared.blocker.clone();
         match msg {
+            Msg::Action(a) => return self.action(t, a),
+            Msg::BarReady => {
+                let w = &self.wins[t];
+                let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
+                if let Some(text) = self.pending_notice.take() {
+                    w.notice(&text, true);
+                }
+            }
             Msg::Drag => {
                 let _ = self.wins[t].window.drag_window();
                 return;
@@ -1020,7 +1313,7 @@ impl App {
             Msg::Query(text) => {
                 let w = &self.wins[t];
                 let now = history::now();
-                let rows = suggestions(&text, self.search, &w.tabs, w.active, &self.history, now);
+                let rows = suggestions(&text, self.search(), &w.tabs, w.active, &self.history, now, self.cfg.suggestions_max);
                 let completion = inline_completion(&text, &w.tabs, &self.history, now);
                 let _ = w.bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
                 return;
@@ -1029,7 +1322,7 @@ impl App {
                 let w = &mut self.wins[t];
                 w.overlay = list;
                 let (width, h) = logical_size(&w.window);
-                let _ = w.bar.set_bounds(bar_bounds(width, h, list));
+                let _ = w.bar.set_bounds(bar_bounds(width, h, list, self.cfg.bar_height));
                 if list > 0.0 {
                     raise(&w.bar);
                 }
@@ -1058,9 +1351,10 @@ impl App {
                     blocker.apply(view, &tab.url);
                     let _ = view.reload();
                 }
+                self.send_settings(); // liste des exceptions
             }
             Msg::Navigate(input) => {
-                let url = normalize(&input, self.search);
+                let url = normalize(&input, self.search());
                 // load_url ne réécrit pas les protocoles personnalisés sous Windows.
                 #[cfg(target_os = "windows")]
                 let url = match url.strip_prefix("plume://") {
@@ -1072,8 +1366,8 @@ impl App {
                 w.tabs[w.active].url = url;
             }
             Msg::NewTab => {
-                let id = self.new_id();
-                self.wins[t].open(&self.shared, id, NEWTAB);
+                let (id, home) = (self.new_id(), self.cfg.homepage.clone());
+                self.wins[t].open(&self.shared, id, &home);
             }
             Msg::OpenTab(from, url) => {
                 if let Some((w, _)) = self.find_tab(from) {
@@ -1089,7 +1383,7 @@ impl App {
             Msg::CloseAt(i) => self.wins[t].close(&self.shared, i),
             Msg::Switch(i) => self.wins[t].switch(&self.shared, i),
             Msg::OpenSettings => self.open_settings(t),
-            Msg::Settings(setting) => self.apply_setting(setting),
+            Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {
                     let tab = &mut self.wins[w].tabs[i];
@@ -1099,11 +1393,12 @@ impl App {
                 }
             }
             Msg::Loaded(id, url) => {
+                let search = self.search().to_owned();
                 if let Some((w, i)) = self.find_tab(id) {
                     let tab = &mut self.wins[w].tabs[i];
                     tab.url = url;
                     tab.loading = false;
-                    if self.record && records(&tab.url) {
+                    if self.cfg.history && records(&tab.url, &search) {
                         let title = if tab.fresh_title { tab.title.as_str() } else { "" };
                         self.history.visit(&tab.url, title, history::now());
                     }
@@ -1114,7 +1409,7 @@ impl App {
                     let tab = &mut self.wins[w].tabs[i];
                     tab.title = title;
                     tab.fresh_title = true;
-                    if self.record {
+                    if self.cfg.history {
                         self.history.set_title(&tab.url, &tab.title);
                     }
                 }
@@ -1129,50 +1424,66 @@ impl App {
     }
 }
 
-fn main() -> wry::Result<()> {
-    let config_dir = config_dir();
-    let config = config_dir
-        .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("config.txt")).ok())
-        .unwrap_or_default();
-    let allowlist = adblock::Allowlist::load(config_dir.as_ref().map(|d| d.join("allowlist.txt")));
-    let adblock_on = adblock_enabled(&config);
-    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
-    let shared = Shared { proxy: event_loop.create_proxy(), blocker: Blocker::new(adblock_on, allowlist) };
+/// Niveau de zoom suivant (zoom_in), précédent (zoom_out) ou 100 % (zoom_reset).
+fn zoom_step(current: f64, a: Action) -> f64 {
+    match a {
+        Action::ZoomIn => ZOOMS.iter().copied().find(|z| *z > current + 1e-6).unwrap_or(current),
+        Action::ZoomOut => ZOOMS.iter().rev().copied().find(|z| *z < current - 1e-6).unwrap_or(current),
+        _ => 1.0,
+    }
+}
 
-    let (menu, adblock_item) = build_menu();
+fn main() -> wry::Result<()> {
+    if std::env::args().any(|a| a == "--show-default-config") {
+        print!("{}", config::default_config_text());
+        return Ok(());
+    }
+    let config_dir = config_dir();
+    let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
+    let (text, config_mtime) = read_config(config_path.as_deref());
+    let (cfg, warnings) = Config::parse(&text, &Config::default());
+    for w in &warnings {
+        eprintln!("plume: config.txt, {w}");
+    }
+    let allowlist = adblock::Allowlist::load(config_dir.as_ref().map(|d| d.join("allowlist.txt")));
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let shared = Shared {
+        proxy: event_loop.create_proxy(),
+        blocker: Blocker::new(cfg.adblock, allowlist),
+        bar_h: Cell::new(cfg.bar_height),
+        theme: Cell::new(cfg.theme),
+    };
+
+    let menus = Menus::new();
     let p = shared.proxy.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-        let msgs = match e.id.as_ref() {
-            "new" => vec![Msg::NewTab, Msg::Edit(true)],
-            "url" => vec![Msg::Edit(false)],
-            "adblock" => vec![Msg::ToggleAdblock],
-            "settings" => vec![Msg::OpenSettings],
-            id => parse_ipc(id).into_iter().collect(),
-        };
-        for m in msgs {
-            let _ = p.send_event(Ev(None, m));
+        // Raccourcis supplémentaires : « <action>#<n> ».
+        let id = e.id.as_ref().split('#').next().unwrap_or_default();
+        if let Some(a) = Action::parse(id) {
+            let _ = p.send_event(Ev(None, Msg::Action(a)));
         }
     })));
 
     start_blocker(&shared.blocker, &shared.proxy);
-    let first = create_window(&event_loop, &shared, &menu, 0, NEWTAB)?;
+    set_pages(&cfg);
+    let first = create_window(&event_loop, &shared, &menus.menu, 0, &cfg.homepage)?;
     let mut app = App {
         focused: Some(first.id()),
         wins: vec![first],
         shared,
         next_id: 0,
-        search: search_engine(&config),
-        unload: unload_after(&config),
-        adblock_on,
-        record: history_enabled(&config),
-        config_path: config_dir.as_ref().map(|d| d.join("config.txt")),
+        // Remplacée par `cfg` juste après : tout est appliqué comme un rechargement.
+        cfg: Config { keybinds: Vec::new(), ..Config::default() },
+        config_path,
+        config_mtime,
         history: History::load(data_dir().map(|d| d.join("history.txt"))),
-        menu,
-        adblock_item,
+        menus,
         next_check: Instant::now() + UNLOAD_CHECK,
         flush_at: None,
+        pending_notice: warnings_notice(&warnings),
     };
+    app.apply_config(cfg);
+    app.wins[0].window.set_visible(true);
 
     event_loop.run(move |event, _target, control_flow| {
         let now = Instant::now();
@@ -1190,13 +1501,13 @@ fn main() -> wry::Result<()> {
                 app.flush_at = None;
             }
         }
-        let deadline = [app.unload.map(|_| app.next_check), app.flush_at].into_iter().flatten().min();
+        let deadline = [app.unload().map(|_| app.next_check), app.flush_at].into_iter().flatten().min();
         *control_flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
             Event::NewEvents(StartCause::Init) => {
                 #[cfg(target_os = "macos")]
-                app.menu.init_for_nsapp();
+                app.menus.menu.init_for_nsapp();
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
                 app.wins.retain(|w| w.id() != window_id); // drop = fenêtre et webviews détruits
@@ -1212,10 +1523,14 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 app.focused = Some(window_id);
                 app.sync_menu();
+                // Rechargement à chaud : config.txt modifié pendant qu'on était ailleurs.
+                if app.config_changed() {
+                    app.reload_config(true);
+                }
             }
             Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } => {
                 if let Some(w) = app.wins.iter_mut().find(|w| w.id() == window_id) {
-                    w.relayout();
+                    w.relayout(app.cfg.bar_height);
                     // Plein écran : les feux tricolores disparaissent, la barre récupère leur place.
                     let fs = w.window.fullscreen().is_some();
                     if fs != w.fullscreen {
@@ -1224,9 +1539,9 @@ fn main() -> wry::Result<()> {
                     }
                 }
             }
-            Event::WindowEvent { window_id, event: WindowEvent::ThemeChanged(theme), .. } => {
-                if let Some(w) = app.wins.iter().find(|w| w.id() == window_id) {
-                    w.window.set_background_color(Some(bg_color(theme)));
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => {
+                for w in &app.wins {
+                    w.window.set_background_color(Some(bg_color(effective_theme(&w.window, app.cfg.theme), &app.cfg)));
                 }
             }
             Event::UserEvent(Ev(win, msg)) => app.handle(win, msg),
@@ -1257,25 +1572,48 @@ mod tests {
         }
         for u in ["plume://settings", "plume://settings/", "http://plume.settings/"] {
             assert_eq!(super::local_page(u), Some("settings"), "{u}");
-            assert!(!super::records(u), "{u}");
+            assert!(!super::records(u, ""), "{u}");
         }
         assert_eq!(super::local_page("https://example.com/plume://settings"), None);
     }
 
     #[test]
-    fn search_config() {
-        use super::search_engine;
-        assert_eq!(search_engine(""), "https://www.google.com/search?q=");
-        assert_eq!(search_engine("search = ecosia"), "https://www.ecosia.org/search?q=");
-        assert_eq!(search_engine("# commentaire\n  search=Brave  \n"), "https://search.brave.com/search?q=");
-        assert_eq!(search_engine("search = bing"), "https://www.google.com/search?q=");
-        assert_eq!(search_engine("search = startpage\nsearch = duckduckgo"), "https://duckduckgo.com/?q=");
+    fn search_query_is_encoded() {
+        let q = super::normalize("c'est 100% & ça?", "https://duckduckgo.com/?q={q}");
+        assert_eq!(q, "https://duckduckgo.com/?q=c%27est%20100%25%20%26%20%C3%A7a%3F");
+        let custom = "https://kagi.com/search?q={q}&r=fr";
+        assert_eq!(super::normalize("a b", custom), "https://kagi.com/search?q=a%20b&r=fr");
+        assert_eq!(super::engine_label(custom), "kagi.com");
+        assert!(super::is_search_url("https://kagi.com/search?q=x&r=fr", custom));
+        assert!(super::is_search_url("https://duckduckgo.com/?q=x", custom));
+        assert!(!super::records("https://kagi.com/search?q=x", custom));
     }
 
     #[test]
-    fn search_query_is_encoded() {
-        let q = super::normalize("c'est 100% & ça?", "https://duckduckgo.com/?q=");
-        assert_eq!(q, "https://duckduckgo.com/?q=c%27est%20100%25%20%26%20%C3%A7a%3F");
+    fn zoom_steps() {
+        use super::{Action, zoom_step};
+        assert_eq!(zoom_step(1.0, Action::ZoomIn), 1.1);
+        assert_eq!(zoom_step(1.0, Action::ZoomOut), 0.9);
+        assert_eq!(zoom_step(3.0, Action::ZoomIn), 3.0);
+        assert_eq!(zoom_step(0.5, Action::ZoomOut), 0.5);
+        assert_eq!(zoom_step(1.75, Action::ZoomReset), 1.0);
+    }
+
+    #[test]
+    fn appearance() {
+        use super::{Config, appearance_css};
+        let (c, _) = Config::parse("dark-background = #000
+font-family = Inter
+show-new-tab-button = false
+tab-align = center", &Config::default());
+        let css = appearance_css(&c);
+        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--font:Inter, "), "{css}");
+        assert!(css.contains("@media (prefers-color-scheme: dark){:root{--bg:#000000;}}"), "{css}");
+        assert!(!css.contains("light"), "{css}");
+        assert!(css.ends_with("#new{display:none}"));
+        assert_eq!(super::html_escape("<b>&\""), "&lt;b&gt;&amp;&quot;");
+        assert_eq!(super::bg_color(tao::window::Theme::Dark, &c), (0, 0, 0, 255));
+        assert_eq!(super::bg_color(tao::window::Theme::Light, &c), (240, 240, 242, 255));
     }
 
     #[test]
@@ -1299,17 +1637,6 @@ mod tests {
     }
 
     #[test]
-    fn unload_config() {
-        use super::unload_after;
-        use std::time::Duration;
-        assert_eq!(unload_after(""), Some(Duration::from_secs(300)));
-        assert_eq!(unload_after("unload_after = 12"), Some(Duration::from_secs(720)));
-        assert_eq!(unload_after("unload_after=0"), None);
-        assert_eq!(unload_after("unload_after = bientôt"), Some(Duration::from_secs(300)));
-        assert_eq!(unload_after("search = ecosia\nunload_after = 1\nunload_after = -3"), Some(Duration::from_secs(60)));
-    }
-
-    #[test]
     fn suggestion_order() {
         use super::{History, Tab, suggest_js, suggestions};
         let tab = |url: &str, title: &str| Tab {
@@ -1321,6 +1648,7 @@ mod tests {
             fresh_title: true,
             loading: false,
             last_active: std::time::Instant::now(),
+            zoom: 1.0,
         };
         let tabs = [tab("https://www.lemonde.fr/", "Le Monde"), tab("https://news.example/", "Monde"), tab("plume://newtab", "")];
         let mut h = History::parse("", None);
@@ -1330,10 +1658,10 @@ mod tests {
         for i in 0..20 {
             h.visit(&format!("https://monde{i}.example/"), "", now);
         }
-        let google = "https://www.google.com/search?q=";
+        let google = "https://www.google.com/search?q={q}";
 
         // Recherche : en premier, puis l'onglet ouvert (pas l'actif), puis l'historique sans doublon.
-        let rows = suggestions("monde", google, &tabs, 1, &h, now);
+        let rows = suggestions("monde", google, &tabs, 1, &h, now, 8);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0, "search");
         assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "Google"));
@@ -1342,10 +1670,13 @@ mod tests {
         assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
 
         // Adresse : « Aller à » en premier, la recherche reste proposée.
-        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &h, now);
+        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &h, now, 8);
         assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].3.as_str()), ("go", "lemonde.fr", "https://lemonde.fr"));
         assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
-        assert!(suggestions("  ", google, &tabs, 0, &h, now).is_empty());
+        assert!(suggestions("  ", google, &tabs, 0, &h, now, 8).is_empty());
+        // suggestions-max : la recherche d'abord, puis au plus ce nombre de lignes.
+        assert_eq!(suggestions("monde", google, &tabs, 1, &h, now, 3).len(), 3);
+        assert_eq!(suggestions("monde", google, &tabs, 1, &h, now, 1)[0].0, "search");
 
         // Complétion en ligne : historique d'abord, sinon onglet ouvert ; rien pour une recherche.
         assert_eq!(super::inline_completion("lem", &tabs, &h, now).as_deref(), Some("onde.fr"));
@@ -1369,21 +1700,11 @@ mod tests {
     }
 
     #[test]
-    fn history_config() {
-        assert!(super::history_enabled(""));
-        assert!(!super::history_enabled("history = off"));
-        assert!(super::records("https://example.com/"));
+    fn history_records() {
+        let google = "https://www.google.com/search?q={q}";
+        assert!(super::records("https://example.com/", google));
         for url in ["plume://newtab", "http://plume.newtab/", "https://duckduckgo.com/?q=x", "file:///tmp/a.html"] {
-            assert!(!super::records(url), "{url}");
+            assert!(!super::records(url, google), "{url}");
         }
-    }
-
-    #[test]
-    fn adblock_config() {
-        use super::adblock_enabled;
-        assert!(adblock_enabled(""));
-        assert!(!adblock_enabled("adblock = off"));
-        assert!(adblock_enabled("adblock = OFF\nadblock = on"));
-        assert!(!adblock_enabled("adblock = off\nadblock = peut-être"));
     }
 }

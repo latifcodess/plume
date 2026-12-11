@@ -5,21 +5,84 @@ Navigateur ultra-léger en Rust (tao + wry), qui s'appuie sur le moteur web du s
 
 ## Configuration
 
-Les réglages se changent dans **Plume › Réglages…** (⌘, ; Ctrl+, sous Windows et Linux), une page
-locale `plume://settings` : chaque changement est enregistré tout de suite et s'applique sans
-redémarrer. Ils restent modifiables à la main dans le fichier `config.txt`, une option par ligne
-(`clé = valeur`, lignes `#` ignorées et conservées par la page de réglages) :
+Plume se règle avec un fichier texte, `config.txt`, à la manière de Ghostty :
 
 - macOS : `~/Library/Application Support/Plume/config.txt`
 - Windows : `%APPDATA%\Plume\config.txt`
 - Linux : `~/.config/plume/config.txt`
 
-| Option | Valeurs | Défaut |
+Une option par ligne, `clé = valeur` ; les lignes qui commencent par `#` sont ignorées. Les clés
+s'écrivent en kebab-case (les anciens noms, comme `unload_after`, restent lus). `keybind` se
+répète, une ligne par raccourci. `plume --show-default-config` affiche toutes les clés avec leur
+valeur par défaut et un commentaire.
+
+La page **Plume › Réglages…** (⌘, ; Ctrl+, sous Windows et Linux) modifie le même fichier, en
+gardant les commentaires et l'ordre des lignes. Elle a aussi deux boutons : « Ouvrir le fichier de
+configuration » (éditeur par défaut du système) et « Recharger la configuration ».
+
+**Rechargement à chaud** : ⇧⌘, (Ctrl+Shift+, ailleurs), ou automatiquement quand une fenêtre de
+Plume revient au premier plan et que le fichier a changé. Une valeur invalide est signalée dans le
+terminal et par un petit message dans la barre ; la valeur précédente est gardée.
+
+### Apparence
+
+| Clé | Valeurs | Défaut |
 |---|---|---|
-| `search` | `google`, `duckduckgo`, `brave`, `startpage`, `ecosia` | `google` |
-| `unload_after` | minutes avant déchargement d'un onglet inactif, `0` = jamais | `5` |
-| `adblock` | `on`, `off` | `on` |
-| `history` | `on`, `off` (rien n'est enregistré) | `on` |
+| `theme` | `system`, `light`, `dark` | `system` |
+| `background`, `foreground`, `accent` | couleur `#rrggbb` (ou `#rgb`) pour les deux thèmes ; vide = intégrée | vide |
+| `light-background`, `light-foreground`, `light-accent` | couleur en thème clair (remplace la précédente) | vide |
+| `dark-background`, `dark-foreground`, `dark-accent` | couleur en thème sombre | vide |
+| `font-family` | police de la barre et des pages de Plume ; vide = système | vide |
+| `font-size` | taille du texte des onglets, en px (9 à 20) | `12` |
+| `bar-height` | hauteur de la barre, en px (32 à 64) | `40` |
+| `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) | `220` |
+| `tab-align` | `left`, `center` | `left` |
+| `show-new-tab-button` | `true`, `false` | `true` |
+| `newtab-text` | texte au centre de la page nouvel onglet ; vide = rien | `Plume` |
+| `suggestions-max` | nombre maximal de suggestions (1 à 20) | `8` |
+
+### Navigation
+
+| Clé | Valeurs | Défaut |
+|---|---|---|
+| `search` | `google`, `duckduckgo`, `brave`, `startpage`, `ecosia`, `custom` | `google` |
+| `search-url` | avec `search = custom` : URL de recherche, `{q}` = texte cherché | vide |
+| `homepage` | page des nouveaux onglets et fenêtres : `plume://newtab` ou une URL http(s) | `plume://newtab` |
+
+### Confidentialité et performance
+
+| Clé | Valeurs | Défaut |
+|---|---|---|
+| `history` | `true`, `false` (rien n'est enregistré) | `true` |
+| `adblock` | `true`, `false` (macOS) | `true` |
+| `unload-after` | minutes avant de décharger un onglet inactif ; `0` = jamais | `5` |
+
+Les anciennes valeurs `on` et `off` restent acceptées.
+
+### Raccourcis
+
+`keybind = <touches>=<action>`, répétable. Modificateurs : `cmd` (ou `super`), `ctrl`, `alt` (ou
+`opt`), `shift` ; touches : lettres, chiffres, `comma`, `period`, `equal`, `minus`, `[`, `]`,
+`tab`, `left`, `right`, `up`, `down`, `f1` à `f12`… Le texte est coupé au dernier `=`, donc
+`keybind = cmd+==zoom_in` marche. `keybind = <touches>=unbind` retire un raccourci par défaut,
+`keybind = clear` les retire tous. Le premier raccourci d'une action s'affiche dans son menu, les
+suivants dans le menu « Autres raccourcis ».
+
+| Action | macOS | Windows, Linux |
+|---|---|---|
+| `new_tab` | `cmd+t` | `ctrl+t` |
+| `close_tab` | `cmd+w` | `ctrl+w` |
+| `focus_address_bar` | `cmd+l` | `ctrl+l` |
+| `next_tab`, `previous_tab` | `cmd+shift+]`, `cmd+shift+[` | `ctrl+tab`, `ctrl+shift+tab` |
+| `goto_tab_1` … `goto_tab_9` | `cmd+1` … `cmd+9` | `ctrl+1` … `ctrl+9` |
+| `new_private_window` | `cmd+shift+n` | `ctrl+shift+n` |
+| `open_settings` | `cmd+comma` | `ctrl+comma` |
+| `reload_config` | `cmd+shift+comma` | `ctrl+shift+comma` |
+| `toggle_adblock_site` | `cmd+shift+b` | `ctrl+shift+b` |
+| `reload` | `cmd+r` | `ctrl+r` |
+| `back`, `forward` | `cmd+[`, `cmd+]` | `ctrl+[`, `ctrl+]` |
+| `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
+| `open_menu` | aucun | aucun |
 
 ## Pages internes
 
