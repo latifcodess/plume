@@ -288,6 +288,11 @@
     if (e.button !== 0 || e.target.closest('input, button, .t, #field, #list')) return;
     send(e.detail === 2 ? 'zoom' : 'drag');
   });
+  // Clic molette dans le vide de la barre : nouvel onglet (comme ⌘T). Sur un onglet, il le
+  // ferme (handler des onglets). mousedown bloqué : pas de défilement automatique.
+  const empty = e => !e.target.closest('input, button, .t, #field, #list');
+  document.addEventListener('mousedown', e => { if (e.button === 1 && empty(e)) e.preventDefault(); });
+  document.addEventListener('auxclick', e => { if (e.button === 1 && empty(e)) newTab(); });
 
   // Raccourcis (⌘T, ⌘W, ⌘L, ⌘1-9) : gérés par le menu natif côté Rust.
 
