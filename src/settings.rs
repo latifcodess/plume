@@ -1,6 +1,6 @@
 //! Page de réglages plume://settings : messages IPC et vérification de leur origine. Chaque
 //! changement est écrit dans config.txt (config::set_value) puis la configuration est relue
-//! (main.rs).
+//! (prefs.rs).
 
 /// Message envoyé par la page de réglages.
 #[derive(Debug, PartialEq)]
@@ -42,7 +42,7 @@ pub fn parse(body: &str) -> Option<Setting> {
     };
     Some(match cmd {
         "get" if arg.is_empty() => Setting::Get,
-        "search" if arg == "custom" || crate::ENGINES.iter().any(|e| e.0 == arg) => Setting::Search(arg.into()),
+        "search" if arg == "custom" || crate::config::ENGINES.iter().any(|e| e.0 == arg) => Setting::Search(arg.into()),
         "adblock" => Setting::Adblock(on(arg)?),
         "history" => Setting::History(on(arg)?),
         "theme" if matches!(arg, "system" | "light" | "dark") => Setting::Theme(arg.into()),
@@ -94,7 +94,7 @@ pub struct State<'a> {
 pub fn engines_js(search_url: &str) -> String {
     use crate::js_str;
     let mut engines: Vec<String> =
-        crate::ENGINES.iter().map(|e| format!("[{},{}]", js_str(e.0), js_str(e.1))).collect();
+        crate::config::ENGINES.iter().map(|e| format!("[{},{}]", js_str(e.0), js_str(e.1))).collect();
     if !search_url.is_empty() {
         let host = crate::adblock::host(search_url).unwrap_or_default();
         engines.push(format!("[\"custom\",{}]", js_str(&format!("Personnalisé ({host})"))));

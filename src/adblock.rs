@@ -20,6 +20,8 @@ use std::{
 
 use wry::WebView;
 
+use crate::{Ev, Msg, Proxy};
+
 /// Exceptions temporaires d'une fenêtre privée : liste en mémoire, sans fichier.
 pub type Temp = Rc<RefCell<Allowlist>>;
 
@@ -242,7 +244,7 @@ mod platform {
                 return;
             }
             let Some(mtm) = MainThreadMarker::new() else { return };
-            let Some(dir) = crate::data_dir().map(|d| d.join("ContentRuleLists")) else { return };
+            let Some(dir) = crate::prefs::data_dir().map(|d| d.join("ContentRuleLists")) else { return };
             let _ = std::fs::create_dir_all(&dir);
             let dir = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&dir.to_string_lossy()), true);
             let Some(store) = (unsafe { WKContentRuleListStore::storeWithURL(Some(&dir), mtm) }) else {
@@ -353,6 +355,14 @@ mod platform {
         });
         unsafe { store.getAvailableContentRuleListIdentifiers(Some(&cleanup)) };
     }
+}
+
+/// Lance le chargement des listes du bloqueur (sans effet s'il est désactivé ou déjà lancé).
+pub(crate) fn start_blocker(blocker: &Rc<Blocker>, proxy: &Proxy) {
+    let p = proxy.clone();
+    blocker.start(move || {
+        let _ = p.send_event(Ev(None, Msg::AdblockReady));
+    });
 }
 
 #[cfg(test)]
