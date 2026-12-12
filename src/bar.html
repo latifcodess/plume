@@ -46,22 +46,27 @@
   html.private.edit #pv { display: none; }
   html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
 
-  /* Onglets : parts égales, titre centré, ni bordure ni fond au repos */
+  /* Onglets : parts égales, titre centré, jamais de fond ni de bordure. Inactif : texte atténué,
+     éclairci au survol. Actif : texte plein et petit trait d'accent centré sous le titre. */
   /* Onglets et champ éloignés des boutons (bar-padding), espacés entre eux (tab-gap). */
   #tabs { display: flex; gap: var(--tab-gap); margin: 0 var(--bar-pad); flex: 1; min-width: 0; height: 100%; align-items: center; justify-content: var(--tab-justify); }
   .t {
     position: relative; flex: 1 1 0; min-width: 0; max-width: var(--tab-max); height: 28px;
-    display: flex; align-items: center; padding: 0 24px; border-radius: 7px;
-    transition: background var(--ease);
+    display: flex; align-items: center; padding: 0 24px;
   }
-  .t:hover { background: var(--hover); }
-  .t.on { background: var(--on); }
+  .t.on::after {
+    content: ""; position: absolute; left: 50%; bottom: 1px; width: 18px; height: 2px; margin-left: -9px;
+    border-radius: 1px; background: var(--accent);
+  }
+  html.private .t.on::after { background: var(--private, #8e5cf7); }
   .l {
     flex: 1; min-width: 0; text-align: center; opacity: .55;
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: opacity var(--ease);
   }
+  .t:hover .l { opacity: .8; }
   .t.on .l { opacity: 1; }
   .t.off .l { opacity: .35; } /* onglet déchargé : un cran plus atténué */
+  .t.off:not(.on):hover .l { opacity: .55; }
 
   /* Bloqueur désactivé sur ce site : petit point à gauche (masqué pendant le chargement) */
   .d { display: none; position: absolute; left: 8px; top: 8px; width: 12px; height: 12px; }
@@ -70,11 +75,11 @@
 
   .x {
     position: absolute; right: 5px; top: 6px; width: 16px; height: 16px;
-    display: grid; place-items: center; border-radius: 4px; color: var(--muted);
-    opacity: 0; transition: opacity var(--ease), background var(--ease), color var(--ease);
+    display: grid; place-items: center; color: var(--muted);
+    opacity: 0; transition: opacity var(--ease), color var(--ease);
   }
   .t:hover .x { opacity: 1; }
-  .x:hover { background: var(--hover); color: var(--fg); }
+  .x:hover { color: var(--fg); }
   html.single .x { display: none; }
 
   /* Chargement : petit anneau à gauche du titre, uniquement sur l'onglet concerné */
