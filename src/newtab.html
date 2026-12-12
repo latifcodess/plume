@@ -7,8 +7,10 @@
   :root { --bg: rgb(240 240 242); --fg: #1d1d1f; --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
   @media (prefers-color-scheme: dark) { :root { --bg: rgb(30 30 32); --fg: #ececee; } }
   body {
-    display: grid; place-items: center; background: var(--bg); color: color-mix(in srgb, var(--fg) 16%, transparent);
-    font: 500 12px var(--font); letter-spacing: .25em;
+    /* newtab-background, newtab-color, newtab-text-opacity, newtab-text-size (config.txt) */
+    display: grid; place-items: center; background: var(--newtab-bg, var(--bg));
+    color: color-mix(in srgb, var(--newtab-fg, var(--fg)) calc(var(--newtab-op, .16) * 100%), transparent);
+    font: 500 var(--newtab-size, 12px) var(--font); letter-spacing: .25em;
     -webkit-user-select: none; user-select: none; cursor: default;
   }
 </style><style>/*CSS*/</style></head>

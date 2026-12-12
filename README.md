@@ -14,59 +14,260 @@ Plume se règle avec un fichier texte, `config.txt`, à la manière de Ghostty :
 Une option par ligne, `clé = valeur` ; les lignes qui commencent par `#` sont ignorées. Les clés
 s'écrivent en kebab-case (les anciens noms, comme `unload_after`, restent lus). `keybind` se
 répète, une ligne par raccourci. `plume --show-default-config` affiche toutes les clés avec leur
-valeur par défaut et un commentaire.
+valeur par défaut et un commentaire, groupées par catégorie (dans le même ordre qu'ici). Toutes les
+valeurs par défaut gardent l'apparence et le comportement habituels.
 
 La page **Plume › Réglages…** (⌘, ; Ctrl+, sous Windows et Linux) modifie le même fichier, en
 gardant les commentaires et l'ordre des lignes. Elle a aussi deux boutons : « Ouvrir le fichier de
 configuration » (éditeur par défaut du système) et « Recharger la configuration ».
 
 **Rechargement à chaud** : ⇧⌘, (Ctrl+Shift+, ailleurs), ou automatiquement quand une fenêtre de
-Plume revient au premier plan et que le fichier a changé. Une valeur invalide est signalée dans le
+Plume revient au premier plan et que `config.txt`, le thème utilisé ou le fichier `ui-css` a changé. Une valeur invalide est signalée dans le
 terminal et par un petit message dans la barre ; la valeur précédente est gardée.
 
-### Apparence
+### Thèmes de couleurs
 
-| Clé | Valeurs | Défaut |
+Comme dans Ghostty, un thème est un fichier de couleurs. `theme = <nom>` le choisit pour les deux
+apparences, `theme = light:<nom1>,dark:<nom2>` en choisit un par apparence. `theme = system`,
+`light` ou `dark` ne règle que l'apparence (comme `appearance`), sans thème de couleurs.
+
+Thèmes intégrés : `plume` (les couleurs par défaut), `graphite` (gris froids), `sepia` (papier
+chaud) et `ink` (noir et blanc francs). Pour en créer un, ajoutez un fichier dans le dossier
+`themes/` à côté de `config.txt` (`themes/<nom>` ou `themes/<nom>.txt`) ; il l'emporte sur un
+thème intégré du même nom. Un thème n'accepte que les clés de couleur et d'opacité ; les couleurs
+de `config.txt` passent par-dessus. Un thème introuvable est signalé et le précédent est gardé.
+Modifier le fichier du thème utilisé le recharge à chaud.
+
+```
+# themes/brume.txt
+light-background = #eef1f4
+light-foreground = #22303c
+light-bar-background = #e6eaef
+light-tab-indicator-color = #4b6478
+dark-background = #161b21
+dark-foreground = #d6dde4
+dark-bar-background = #1b2128
+dark-tab-indicator-color = #8aa3b8
+suggestion-opacity = 0.8
+```
+
+### Thème et couleurs de base
+
+| Clé | Description | Défaut |
 |---|---|---|
-| `theme` | `system`, `light`, `dark` | `system` |
-| `background`, `foreground`, `accent` | couleur `#rrggbb` (ou `#rgb`) pour les deux thèmes ; vide = intégrée (accent : couleur du texte, atténuée, sans teinte) | vide |
-| `light-background`, `light-foreground`, `light-accent` | couleur en thème clair (remplace la précédente) | vide |
-| `dark-background`, `dark-foreground`, `dark-accent` | couleur en thème sombre | vide |
-| `font-family` | police de la barre et des pages de Plume ; vide = système | vide |
-| `font-size` | taille du texte des onglets, en px (9 à 20) | `12` |
-| `bar-height` | hauteur de la barre, en px (32 à 64) | `40` |
-| `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) ; `0` = pas de limite | `0` |
-| `tab-align` | `left`, `center` | `left` |
-| `tab-gap` | espace entre les onglets, en px (0 à 24) | `6` |
-| `bar-padding` | marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48) | `12` |
-| `address-bar-padding` | marge intérieure du texte dans le champ d'adresse, en px (4 à 40) | `16` |
-| `show-nav-buttons` | `true`, `false` : boutons précédent et suivant | `true` |
-| `show-new-tab-button` | `true`, `false` : bouton « + » | `true` |
-| `show-settings-button` | `true`, `false` : bouton réglages (engrenage) | `true` |
-| `show-menu-button` | `true`, `false` : bouton menu (⋯) | `true` |
-| `newtab-text` | texte au centre de la page nouvel onglet ; vide = rien | `Plume` |
-| `suggestions-max` | nombre maximal de suggestions (1 à 20) | `8` |
+| `theme` | Thème de couleurs : nom d'un thème (plume, graphite, sepia, ink, ou fichier du dossier themes/), ou light:nom1,dark:nom2. system, light ou dark : apparence seule (comme appearance). | `system` |
+| `appearance` | Apparence : system (suit le système), light ou dark. | `system` |
+| `background` | Couleur de fond (#rrggbb) des deux thèmes ; vide = celle du thème. | vide |
+| `foreground` | Couleur du texte des deux thèmes ; vide = celle du thème. | vide |
+| `accent` | Couleur d'accent (trait de l'onglet actif, ligne choisie) des deux thèmes ; vide = couleur du texte, atténuée. | vide |
+| `light-background` | Fond en thème clair (remplace background) ; vide = #f0f0f2. | vide |
+| `light-foreground` | Texte en thème clair ; vide = #1d1d1f. | vide |
+| `light-accent` | Accent en thème clair ; vide = couleur du texte, atténuée. | vide |
+| `dark-background` | Fond en thème sombre ; vide = #1e1e20. | vide |
+| `dark-foreground` | Texte en thème sombre ; vide = #ececee. | vide |
+| `dark-accent` | Accent en thème sombre ; vide = couleur du texte, atténuée. | vide |
 
-### Navigation
+### Couleurs des éléments
 
-| Clé | Valeurs | Défaut |
+Chaque couleur (`#rrggbb` ou `#rgb`) existe aussi en `light-<clé>` et `dark-<clé>`, pour un seul
+thème. Vide = dérivée des couleurs de base, comme aujourd'hui.
+
+| Clé | Description | Défaut |
 |---|---|---|
-| `search` | `google`, `duckduckgo`, `brave`, `startpage`, `ecosia`, `custom` | `google` |
-| `search-url` | avec `search = custom` : URL de recherche, `{q}` = texte cherché | vide |
-| `show-bookmarks` | `true`, `false` : favoris sur la page vide quand le champ est vide | `true` |
-| `homepage` | page des nouveaux onglets et fenêtres : `plume://newtab` ou une URL http(s) | `plume://newtab` |
+| `bar-background` | Fond de la barre ; vide = background. | vide |
+| `bar-border-color` | Séparateur sous la barre et contours fins ; vide = intégré. | vide |
+| `muted-color` | Texte atténué (domaines, raccourcis, icônes) ; vide = foreground à 50 %. | vide |
+| `field-background` | Fond du champ d'adresse ; vide = intégré. | vide |
+| `tab-active-color` | Texte de l'onglet actif ; vide = foreground. | vide |
+| `tab-inactive-color` | Texte des onglets inactifs ; vide = foreground. | vide |
+| `tab-unloaded-color` | Texte des onglets déchargés ; vide = foreground. | vide |
+| `tab-indicator-color` | Trait sous l'onglet actif ; vide = accent. | vide |
+| `selection-indicator-color` | Trait de la ligne choisie (suggestions, menu) ; vide = accent. | vide |
+| `suggestion-color` | Texte des suggestions et des favoris ; vide = foreground. | vide |
+| `suggestion-detail-color` | Texte en gris des suggestions (titre, domaine) ; vide = muted-color. | vide |
+| `island-background` | Fond de l'îlot des suggestions (sur un site) ; vide = background. | vide |
+| `island-border-color` | Contour de l'îlot et du menu ; vide = bar-border-color. | vide |
+| `menu-background` | Fond du menu ⋯ ; vide = background. | vide |
+| `menu-color` | Texte du menu ⋯ ; vide = foreground. | vide |
+| `newtab-background` | Fond de la page vide ; vide = background. | vide |
+| `newtab-color` | Texte au centre de la page vide ; vide = foreground. | vide |
+| `pages-background` | Fond des pages Réglages et Historique ; vide = background. | vide |
+| `pages-color` | Texte des pages Réglages et Historique ; vide = foreground. | vide |
+| `notice-background` | Fond du message discret de la barre ; vide = intégré. | vide |
+| `notice-color` | Texte du message discret ; vide = foreground. | vide |
 
-### Confidentialité et performance
+### Opacités
 
-| Clé | Valeurs | Défaut |
+| Clé | Description | Défaut |
 |---|---|---|
-| `history` | `true`, `false` (rien n'est enregistré) | `true` |
-| `adblock` | `true`, `false` (macOS) | `true` |
-| `private-accent` | teinte de la barre des fenêtres privées, `#rrggbb` | `#8a869c` |
-| `private-shortcut-enabled` | `true`, `false` : raccourci de `new_private_window` | `true` |
-| `unload-after` | minutes avant de décharger un onglet inactif ; `0` = jamais | `5` |
+| `tab-inactive-opacity` | Opacité du titre d'un onglet inactif (0 à 1). | `0.55` |
+| `tab-hover-opacity` | Opacité du titre d'un onglet inactif survolé (0 à 1). | `0.8` |
+| `tab-unloaded-opacity` | Opacité du titre d'un onglet déchargé (0 à 1). | `0.35` |
+| `suggestion-opacity` | Opacité d'une suggestion ni survolée ni choisie (0 à 1). | `0.72` |
+| `menu-item-opacity` | Opacité d'une ligne du menu ⋯ ni survolée ni choisie (0 à 1). | `0.78` |
+| `button-opacity` | Opacité des icônes de la barre au repos (0 à 1). | `0.7` |
+| `newtab-text-opacity` | Opacité du texte au centre de la page vide (0 à 1). | `0.16` |
 
-Les anciennes valeurs `on` et `off` restent acceptées.
+### Police
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `font-family` | Police de la barre et des pages de Plume ; vide = celle du système. | vide |
+| `font-size` | Taille du texte des onglets, en px (9 à 20). | `12` |
+| `font-weight` | Graisse de la police de l'interface (100 à 900). | `400` |
+| `letter-spacing` | Interlettrage de l'interface, en px (-2 à 4). | `0` |
+
+### Barre
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `bar-height` | Hauteur de la barre, en px (32 à 64). | `40` |
+| `bar-padding` | Marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48). | `12` |
+| `address-bar-padding` | Marge intérieure du texte dans le champ d'adresse, en px (4 à 40). | `16` |
+| `show-nav-buttons` | Boutons précédent et suivant dans la barre (true ou false). | `true` |
+| `show-new-tab-button` | Bouton « + » dans la barre (true ou false). | `true` |
+| `show-settings-button` | Bouton réglages (engrenage) dans la barre (true ou false). | `true` |
+| `show-menu-button` | Bouton menu (⋯) dans la barre (true ou false). | `true` |
+| `bar-border` | Séparateur sous la barre (true ou false). | `true` |
+| `icon-size` | Taille des icônes de la barre, en px (10 à 24). | `14` |
+| `bar-middle-click` | Clic molette dans le vide de la barre : new-tab ou none. | `new-tab` |
+| `bar-double-click` | Double-clic dans le vide de la barre : zoom (comme une barre de titre), new-tab ou none. | `zoom` |
+
+### Onglets
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `tab-max-width` | Largeur maximale d'un onglet, en px (80 à 600) ; 0 = pas de limite. | `0` |
+| `tab-align` | Onglets alignés à gauche (left) ou centrés (center). | `left` |
+| `tab-gap` | Espace entre les onglets, en px (0 à 24). | `6` |
+| `new-tab-position` | Nouvel onglet : à la fin (end) ou juste après l'onglet actif (after-current). | `end` |
+| `close-tab-select` | Onglet affiché après fermeture de l'onglet actif : right, left ou last-used. | `right` |
+| `last-tab-close` | Fermer le dernier onglet : keep (rien ne se passe), blank (onglet vide) ou close-window. | `keep` |
+| `tab-indicator-width` | Largeur du trait sous l'onglet actif, en px (0 = aucun trait). | `18` |
+| `tab-indicator-thickness` | Épaisseur du trait sous l'onglet actif, en px (1 à 6). | `2` |
+
+### Formes
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `island-radius` | Rayon des coins de l'îlot des suggestions, en px (0 à 32). | `12` |
+| `menu-radius` | Rayon des coins du menu ⋯, en px (0 à 32). | `12` |
+| `island-width` | Largeur maximale de l'îlot des suggestions, en px (240 à 1600). | `720` |
+| `shadow` | Ombre sous l'îlot et le menu (true ou false). | `true` |
+| `selection-indicator-thickness` | Épaisseur du trait de la ligne choisie, en px (1 à 6). | `2` |
+
+### Animations
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `animations` | Animations et transitions de l'interface (true ou false). | `true` |
+| `animation-duration` | Durée des transitions, en ms (0 à 2000). | `150` |
+
+### Suggestions
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `suggestions` | Suggestions pendant la saisie (true ou false). | `true` |
+| `suggestions-max` | Nombre maximal de suggestions sous la barre (1 à 20). | `8` |
+| `suggestions-tabs` | Onglets ouverts au plus parmi les suggestions (0 à 20). | `3` |
+| `suggestions-bookmarks` | Favoris au plus parmi les suggestions (0 à 20). | `3` |
+| `suggestions-history` | Pages de l'historique au plus parmi les suggestions (0 à 20). | `20` |
+| `suggestions-order` | Ordre des types, après « Rechercher » : tabs, bookmarks et history, séparés par des virgules. | `tabs,bookmarks,history` |
+| `inline-completion` | Complétion en gris du domaine dans le champ (true ou false). | `true` |
+| `suggestions-show-domain` | Adresse ou domaine dans les suggestions et les favoris (true ou false) ; false = noms et titres seuls. | `true` |
+
+### Recherche
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `search` | Moteur : google, duckduckgo, brave, startpage, ecosia ou custom. | `google` |
+| `search-url` | Avec search = custom : URL de recherche, {q} = texte cherché. | vide |
+
+**Raccourcis de recherche** : `search-shortcut = <mot>=<URL avec {q}>`, répétable. Taper
+« yt chat » cherche « chat » avec ce raccourci ; la ligne « Rechercher » des suggestions affiche le
+site et le raccourci (« youtube.com (yt) »). Un mot seul, sans texte après, reste une recherche normale.
+
+```
+search-shortcut = yt=https://www.youtube.com/results?search_query={q}
+search-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}
+```
+
+### Page vide
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `homepage` | Page des nouveaux onglets et fenêtres : plume://newtab ou une URL. | `plume://newtab` |
+| `newtab-text` | Texte au centre de la page nouvel onglet ; vide = rien. | `Plume` |
+| `show-bookmarks` | Favoris (bookmarks.txt) sur la page vide (true ou false). | `true` |
+| `newtab-text-size` | Taille du texte au centre de la page vide, en px (8 à 96). | `12` |
+| `bookmarks-align` | Liste des favoris : left (alignée sur le texte du champ) ou center. | `left` |
+
+### Fenêtre
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `window-width` | Largeur d'une nouvelle fenêtre, en px (400 à 10000). | `1200` |
+| `window-height` | Hauteur d'une nouvelle fenêtre, en px (300 à 10000). | `800` |
+| `remember-window` | Rouvrir la fenêtre à la taille et à la position de la dernière fermeture (true ou false). | `false` |
+| `default-zoom` | Zoom des pages, en % (30 à 300). | `100` |
+| `remember-zoom` | Mémoriser le zoom choisi pour chaque site (true ou false). | `false` |
+
+### Confidentialité
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `history` | Enregistrer l'historique (true ou false). | `true` |
+| `clear-history-on-exit` | Effacer l'historique en quittant Plume (true ou false). | `false` |
+| `adblock` | Bloqueur de pubs et de traqueurs, macOS (true ou false). | `true` |
+| `private-accent` | Teinte de la barre des fenêtres privées (#rrggbb). | `#8a869c` |
+| `private-shortcut-enabled` | Raccourci de new_private_window actif (true ou false). | `true` |
+| `user-agent` | User-agent envoyé aux sites (nouveaux onglets) ; vide = celui du système. | vide |
+
+### Performance
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `unload-after` | Minutes avant de décharger un onglet inactif ; 0 = jamais. | `5` |
+
+### CSS
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `ui-css` | Fichier CSS chargé après le style de Plume (barre, suggestions, menu, pages internes) ; chemin absolu ou relatif au dossier de config.txt. | vide |
+
+Les anciennes valeurs `on` et `off` restent acceptées pour les clés true/false.
+
+**CSS de l'interface** : `ui-css = <fichier>` charge une feuille de style après celle de Plume, comme `userChrome.css` :
+dans la barre, les suggestions, le menu ⋯ et les pages internes (page vide, Réglages,
+Historique), jamais dans les sites. Chemin absolu, `~/…`, ou relatif au dossier de `config.txt` ;
+512 Ko au plus. Le fichier est rechargé à chaud quand une fenêtre revient au premier plan.
+
+Variables CSS (sur `:root`) : `--bg`, `--fg`, `--muted`, `--accent`, `--line`, `--field`, `--on`,
+`--font`, `--font-size`, `--bar-h`, `--tab-gap`, `--bar-pad`, `--addr-pad`, `--tab-max`,
+`--private`, `--dur`, et celles des clés ci-dessus : `--bar-bg`, `--bar-line`, `--tab-on-fg`,
+`--tab-fg`, `--tab-off-fg`, `--tab-mark`, `--sel-mark`, `--list-fg`, `--list-muted`,
+`--island-bg`, `--island-line`, `--menu-bg`, `--menu-fg`, `--newtab-bg`, `--newtab-fg`,
+`--page-bg`, `--page-fg`, `--note-bg`, `--note-fg`, `--tab-op`, `--tab-hover-op`, `--tab-off-op`,
+`--list-op`, `--menu-op`, `--btn-op`, `--newtab-op`, `--font-weight`, `--letter-spacing`,
+`--icon`, `--mark-w`, `--mark-h`, `--island-radius`, `--menu-radius`, `--island-w`, `--sel-w`,
+`--newtab-size`.
+
+Classes et éléments de la barre :
+
+| Sélecteur | Élément |
+|---|---|
+| `html.mac`, `html.private`, `html.edit`, `html.blank`, `html.list`, `html.menu`, `html.single` | état : macOS, fenêtre privée, saisie, onglet vide, suggestions ouvertes, menu ouvert, un seul onglet |
+| `#back`, `#fwd`, `#new`, `#gear`, `#more` | boutons précédent, suivant, nouvel onglet, réglages, menu |
+| `#pv` | icône de fenêtre privée |
+| `#tabs`, `.t`, `.t.on`, `.t.off`, `.t.load`, `.t.allow` | onglets : actif, déchargé, en chargement, bloqueur coupé |
+| `.t .l`, `.t .x`, `.t.on::after` | titre, croix, trait de l'onglet actif |
+| `#field`, `#url`, `#rest` | champ d'adresse, texte, complétion en gris |
+| `#list`, `.s`, `.s.sel`, `.s.search`, `.s.tab`, `.s .a`, `.s .h` | suggestions et favoris : ligne, choisie, recherche, onglet, texte, détail en gris |
+| `#menu`, `.mi`, `.mrow`, `.sw`, `.sw.on` | menu ⋯ : ligne, rangée de boutons, interrupteur |
+| `#note`, `#note.err` | message discret, avertissement |
+
+Les pages internes ont `body`, `main`, `h1`, `section`, `.row`, `.hint` (Réglages et Historique),
+et `.r` pour une ligne de l'historique.
 
 ### Raccourcis
 

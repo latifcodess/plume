@@ -18,7 +18,7 @@
   }
   * { margin: 0; box-sizing: border-box; }
   body {
-    background: var(--bg); color: var(--fg); padding: 48px 24px;
+    background: var(--page-bg, var(--bg)); color: var(--page-fg, var(--fg)); padding: 48px 24px;
     font: 13px/1.4 var(--font, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   }
   main { max-width: 560px; margin: 0 auto; }
@@ -42,11 +42,11 @@
   input[type=checkbox] {
     appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 34px; height: 20px;
     border-radius: 10px; background: none; box-shadow: inset 0 0 0 1px var(--muted);
-    transition: background 150ms ease, box-shadow 150ms ease;
+    transition: background var(--dur, 150ms) ease, box-shadow var(--dur, 150ms) ease;
   }
   input[type=checkbox]::after {
     content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%;
-    background: var(--muted); transition: transform 150ms ease, background 150ms ease;
+    background: var(--muted); transition: transform var(--dur, 150ms) ease, background var(--dur, 150ms) ease;
   }
   input[type=checkbox]:checked { background: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
   input[type=checkbox]:checked::after { background: var(--bg); transform: translateX(14px); }

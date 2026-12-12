@@ -1,7 +1,7 @@
 //! Fenêtres et onglets : création des fenêtres et des webviews, disposition de la barre et
 //! des pages, affichage, déchargement et zoom des onglets.
 
-use std::{borrow::Cow, cell::Cell, rc::Rc, time::{Duration, Instant}};
+use std::{borrow::Cow, cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
 
 use muda::Menu;
 #[cfg(target_os = "macos")]
@@ -23,7 +23,7 @@ use crate::{
     Proxy,
     adblock::{Blocker, Temp},
     bar::{js_str, parse_ipc, render},
-    config::{Action, Config, ThemePref},
+    config::{Action, CloseSelect, Config, ThemePref},
     guard::{self, Guard, Trust},
     local_page,
     prefs::{bg_color, effective_theme, local_html},
@@ -56,7 +56,11 @@ pub(crate) struct Tab {
 }
 
 impl Tab {
-    pub(crate) fn new(id: u32, (view, guard, watch): (WebView, Rc<Guard>, Option<watch::Watch>), url: &str) -> Self {
+    /// Nouvel onglet ; `zoom` = zoom par défaut des pages (default-zoom).
+    pub(crate) fn new(id: u32, (view, guard, watch): (WebView, Rc<Guard>, Option<watch::Watch>), url: &str, zoom: f64) -> Self {
+        if zoom != 1.0 {
+            let _ = view.zoom(zoom);
+        }
         Tab {
             id,
             view: Some(view),
@@ -67,7 +71,7 @@ impl Tab {
             fresh_title: false,
             loading: true,
             last_active: Instant::now(),
-            zoom: 1.0,
+            zoom,
         }
     }
 }
@@ -205,6 +209,9 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
             }
         })
         ;
+    // user-agent de config.txt, envoyé aux sites ; vide = celui du système.
+    let ua = app.user_agent.borrow().clone();
+    let view = if ua.is_empty() { view } else { view.with_user_agent(&ua) };
     #[cfg(target_os = "windows")]
     let view = wry::WebViewBuilderExtWindows::with_theme(view, wry_theme(app.theme.get()));
     // macOS : avec incognito seul, chaque onglet aurait son propre magasin (connexion perdue d'un
@@ -393,8 +400,10 @@ impl Win {
         match open_tab(&self.window, app, id, url, self.private.as_ref()) {
             Ok(view) => {
                 hide(&self.tabs[self.active]);
-                self.tabs.push(Tab::new(id, view, url));
-                self.active = self.tabs.len() - 1;
+                // new-tab-position : à la fin, ou juste après l'onglet actif.
+                let at = if app.prefs.get().after_current { self.active + 1 } else { self.tabs.len() };
+                self.tabs.insert(at, Tab::new(id, view, url, app.prefs.get().zoom));
+                self.active = at;
                 true
             }
             Err(e) => {
@@ -423,7 +432,14 @@ impl Win {
         if i < self.active {
             self.active -= 1; // même onglet actif, décalé d'un cran
         } else if i == self.active {
-            self.active = self.active.min(self.tabs.len() - 1);
+            // close-tab-select : à droite (même place), à gauche, ou le dernier utilisé.
+            self.active = match app.prefs.get().close_select {
+                CloseSelect::Right => i.min(self.tabs.len() - 1),
+                CloseSelect::Left => i.saturating_sub(1),
+                CloseSelect::LastUsed => {
+                    (0..self.tabs.len()).max_by_key(|&j| self.tabs[j].last_active).unwrap_or(0)
+                }
+            };
             show(&mut self.tabs[self.active], &self.window, app, self.private.as_ref());
         }
     }
@@ -477,6 +493,32 @@ pub(crate) struct Shared {
     pub(crate) bar_h: Cell<f64>,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))] // WebView2 : thème à la création
     pub(crate) theme: Cell<ThemePref>,
+    /// Réglages des onglets et fenêtres lus à leur création.
+    pub(crate) prefs: Cell<TabPrefs>,
+    /// User-agent des nouveaux onglets (vide = celui du système).
+    pub(crate) user_agent: RefCell<String>,
+}
+
+/// Réglages de config.txt utiles à la création et à la fermeture des onglets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TabPrefs {
+    pub(crate) after_current: bool,
+    pub(crate) close_select: CloseSelect,
+    /// Zoom par défaut des pages (1 = 100 %).
+    pub(crate) zoom: f64,
+    /// Taille d'une nouvelle fenêtre.
+    pub(crate) window: (f64, f64),
+}
+
+impl TabPrefs {
+    pub(crate) fn of(c: &Config) -> TabPrefs {
+        TabPrefs {
+            after_current: c.new_tab_after_current,
+            close_select: c.close_select,
+            zoom: c.default_zoom,
+            window: (c.window_width, c.window_height),
+        }
+    }
 }
 
 /// Crée une fenêtre avec sa barre et un premier onglet sur `url` (invisible : à montrer).
@@ -491,7 +533,7 @@ pub(crate) fn create_window(
     let bar_h = app.bar_h.get();
     let builder = WindowBuilder::new()
         .with_title(if private.is_some() { "Plume — fenêtre privée" } else { "Plume" })
-        .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(app.prefs.get().window.0, app.prefs.get().window.1))
         .with_visible(false);
     // Barre de titre transparente : les feux tricolores se posent dans la barre Plume,
     // centrés verticalement (bar.html réserve la place à gauche).
@@ -541,7 +583,7 @@ pub(crate) fn create_window(
     Ok(Win {
         window,
         bar,
-        tabs: vec![Tab::new(id, first, url)],
+        tabs: vec![Tab::new(id, first, url, app.prefs.get().zoom)],
         active: 0,
         overlay: 0.0,
         fullscreen: false,
@@ -550,11 +592,19 @@ pub(crate) fn create_window(
     })
 }
 
-/// Niveau de zoom suivant (zoom_in), précédent (zoom_out) ou 100 % (zoom_reset).
-pub(crate) fn zoom_step(current: f64, a: Action) -> f64 {
+/// Niveau de zoom suivant (zoom_in), précédent (zoom_out) ou zoom par défaut (zoom_reset).
+pub(crate) fn zoom_step(current: f64, a: Action, reset: f64) -> f64 {
     match a {
         Action::ZoomIn => ZOOMS.iter().copied().find(|z| *z > current + 1e-6).unwrap_or(current),
         Action::ZoomOut => ZOOMS.iter().rev().copied().find(|z| *z < current - 1e-6).unwrap_or(current),
-        _ => 1.0,
+        _ => reset,
     }
+}
+
+/// Taille et position (logiques) d'une fenêtre : x, y, largeur, hauteur.
+pub(crate) fn geometry(window: &Window) -> Option<(f64, f64, f64, f64)> {
+    let scale = window.scale_factor();
+    let p = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let s = window.inner_size().to_logical::<f64>(scale);
+    Some((p.x, p.y, s.width, s.height))
 }

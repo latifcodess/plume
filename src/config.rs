@@ -4,7 +4,11 @@
 //! Une valeur invalide est signalée et la valeur précédente est gardée (celle de la
 //! configuration en cours au rechargement, sinon celle par défaut).
 
+use std::collections::BTreeMap;
+
 use muda::accelerator::{Accelerator, Code, Modifiers};
+
+use crate::style::{self, Kind, Scheme};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThemePref {
@@ -29,7 +33,43 @@ pub struct Palette {
     pub background: Option<Rgb>,
     pub foreground: Option<Rgb>,
     pub accent: Option<Rgb>,
+    /// Couleurs des éléments (style::STYLE), par variable CSS.
+    pub fine: BTreeMap<&'static str, Rgb>,
 }
+
+impl Palette {
+    /// `self` complété par `under` (thème) là où rien n'est choisi.
+    fn over(mut self, under: &Palette) -> Palette {
+        self.background = self.background.or(under.background);
+        self.foreground = self.foreground.or(under.foreground);
+        self.accent = self.accent.or(under.accent);
+        for (k, v) in &under.fine {
+            self.fine.entry(k).or_insert(*v);
+        }
+        self
+    }
+}
+
+/// Onglet choisi à la fermeture de l'onglet actif.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CloseSelect {
+    Right,
+    Left,
+    LastUsed,
+}
+
+/// Fermeture du dernier onglet d'une fenêtre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LastTab {
+    /// Rien ne se passe (l'onglet reste).
+    Keep,
+    /// Remplacé par un onglet vide.
+    Blank,
+    CloseWindow,
+}
+
+/// Types de suggestions qu'on peut ordonner (suggestions-order).
+pub const SUGGEST_KINDS: [&str; 3] = ["tabs", "bookmarks", "history"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -206,7 +246,38 @@ const PRIVATE_ACCENT: Rgb = Rgb(0x8a, 0x86, 0x9c);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    /// Apparence : system, light ou dark (clé appearance, ou theme = system|light|dark).
     pub theme: ThemePref,
+    /// Thème de couleurs : « nom » ou « light:nom1,dark:nom2 » ; vide = couleurs intégrées.
+    pub themes: String,
+    /// Clés de style hors couleurs (style::STYLE) : clé → valeur CSS.
+    pub style: BTreeMap<&'static str, String>,
+    pub new_tab_after_current: bool,
+    pub close_select: CloseSelect,
+    pub last_tab: LastTab,
+    pub suggestions: bool,
+    /// Lignes au plus par type : onglets, favoris, historique.
+    pub suggest_tabs: usize,
+    pub suggest_bookmarks: usize,
+    pub suggest_history: usize,
+    /// Ordre des types (SUGGEST_KINDS).
+    pub suggest_order: [&'static str; 3],
+    pub inline_completion: bool,
+    /// Domaine ou URL en gris dans les suggestions et les favoris.
+    pub suggest_domain: bool,
+    /// Raccourcis de recherche (« yt chat ») : (mot, URL avec {q}).
+    pub shortcuts: Vec<(String, String)>,
+    pub window_width: f64,
+    pub window_height: f64,
+    pub remember_window: bool,
+    /// Zoom des pages, 1 = 100 %.
+    pub default_zoom: f64,
+    pub remember_zoom: bool,
+    pub clear_history_on_exit: bool,
+    /// Vide = celui de WebKit / WebView2.
+    pub user_agent: String,
+    /// Fichier CSS de l'interface (ui-css), tel qu'écrit dans config.txt.
+    pub ui_css: String,
     pub light: Palette,
     pub dark: Palette,
     /// Vide = police du système.
@@ -248,6 +319,27 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             theme: ThemePref::System,
+            themes: String::new(),
+            style: BTreeMap::new(),
+            new_tab_after_current: false,
+            close_select: CloseSelect::Right,
+            last_tab: LastTab::Keep,
+            suggestions: true,
+            suggest_tabs: 3,
+            suggest_bookmarks: 3,
+            suggest_history: 20,
+            suggest_order: SUGGEST_KINDS,
+            inline_completion: true,
+            suggest_domain: true,
+            shortcuts: Vec::new(),
+            window_width: 1200.0,
+            window_height: 800.0,
+            remember_window: false,
+            default_zoom: 1.0,
+            remember_zoom: false,
+            clear_history_on_exit: false,
+            user_agent: String::new(),
+            ui_css: String::new(),
             light: Palette::default(),
             dark: Palette::default(),
             font_family: String::new(),
@@ -286,40 +378,73 @@ impl Default for Config {
 
 /// (groupe, clé, valeur par défaut, commentaire) : ordre de `--show-default-config` et du README.
 pub const KEYS: &[(&str, &str, &str, &str)] = &[
-    ("Apparence", "theme", "system", "Thème : system (suit le système), light ou dark."),
-    ("Apparence", "background", "", "Couleur de fond (#rrggbb) des deux thèmes ; vide = intégrée."),
-    ("Apparence", "foreground", "", "Couleur du texte des deux thèmes ; vide = intégrée."),
-    ("Apparence", "accent", "", "Couleur d'accent (trait de l'onglet actif, ligne choisie) des deux thèmes ; vide = couleur du texte, atténuée."),
-    ("Apparence", "light-background", "", "Fond en thème clair (remplace background) ; vide = #f0f0f2."),
-    ("Apparence", "light-foreground", "", "Texte en thème clair ; vide = #1d1d1f."),
-    ("Apparence", "light-accent", "", "Accent en thème clair ; vide = couleur du texte, atténuée."),
-    ("Apparence", "dark-background", "", "Fond en thème sombre ; vide = #1e1e20."),
-    ("Apparence", "dark-foreground", "", "Texte en thème sombre ; vide = #ececee."),
-    ("Apparence", "dark-accent", "", "Accent en thème sombre ; vide = couleur du texte, atténuée."),
-    ("Apparence", "font-family", "", "Police de la barre et des pages de Plume ; vide = celle du système."),
-    ("Apparence", "font-size", "12", "Taille du texte des onglets, en px (9 à 20)."),
-    ("Apparence", "bar-height", "40", "Hauteur de la barre, en px (32 à 64)."),
-    ("Apparence", "tab-max-width", "0", "Largeur maximale d'un onglet, en px (80 à 600) ; 0 = pas de limite."),
-    ("Apparence", "tab-align", "left", "Onglets alignés à gauche (left) ou centrés (center)."),
-    ("Apparence", "tab-gap", "6", "Espace entre les onglets, en px (0 à 24)."),
-    ("Apparence", "bar-padding", "12", "Marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48)."),
-    ("Apparence", "address-bar-padding", "16", "Marge intérieure du texte dans le champ d'adresse, en px (4 à 40)."),
-    ("Apparence", "show-nav-buttons", "true", "Boutons précédent et suivant dans la barre (true ou false)."),
-    ("Apparence", "show-new-tab-button", "true", "Bouton « + » dans la barre (true ou false)."),
-    ("Apparence", "show-settings-button", "true", "Bouton réglages (engrenage) dans la barre (true ou false)."),
-    ("Apparence", "show-menu-button", "true", "Bouton menu (⋯) dans la barre (true ou false)."),
-    ("Apparence", "newtab-text", "Plume", "Texte au centre de la page nouvel onglet ; vide = rien."),
-    ("Apparence", "suggestions-max", "8", "Nombre maximal de suggestions sous la barre (1 à 20)."),
-    ("Navigation", "search", "google", "Moteur : google, duckduckgo, brave, startpage, ecosia ou custom."),
-    ("Navigation", "search-url", "", "Avec search = custom : URL de recherche, {q} = texte cherché."),
-    ("Navigation", "show-bookmarks", "true", "Favoris (bookmarks.txt) sur la page vide quand le champ est vide (true ou false)."),
-    ("Navigation", "homepage", "plume://newtab", "Page des nouveaux onglets et fenêtres : plume://newtab ou une URL."),
+    ("Thème", "theme", "system", "Thème de couleurs : nom d'un thème (plume, graphite, sepia, ink, ou fichier du dossier themes/), ou light:nom1,dark:nom2. system, light ou dark : apparence seule (comme appearance)."),
+    ("Thème", "appearance", "system", "Apparence : system (suit le système), light ou dark."),
+    ("Thème", "background", "", "Couleur de fond (#rrggbb) des deux thèmes ; vide = celle du thème."),
+    ("Thème", "foreground", "", "Couleur du texte des deux thèmes ; vide = celle du thème."),
+    ("Thème", "accent", "", "Couleur d'accent (trait de l'onglet actif, ligne choisie) des deux thèmes ; vide = couleur du texte, atténuée."),
+    ("Thème", "light-background", "", "Fond en thème clair (remplace background) ; vide = #f0f0f2."),
+    ("Thème", "light-foreground", "", "Texte en thème clair ; vide = #1d1d1f."),
+    ("Thème", "light-accent", "", "Accent en thème clair ; vide = couleur du texte, atténuée."),
+    ("Thème", "dark-background", "", "Fond en thème sombre ; vide = #1e1e20."),
+    ("Thème", "dark-foreground", "", "Texte en thème sombre ; vide = #ececee."),
+    ("Thème", "dark-accent", "", "Accent en thème sombre ; vide = couleur du texte, atténuée."),
+    ("Police", "font-family", "", "Police de la barre et des pages de Plume ; vide = celle du système."),
+    ("Police", "font-size", "12", "Taille du texte des onglets, en px (9 à 20)."),
+    ("Barre", "bar-height", "40", "Hauteur de la barre, en px (32 à 64)."),
+    ("Barre", "bar-padding", "12", "Marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48)."),
+    ("Barre", "address-bar-padding", "16", "Marge intérieure du texte dans le champ d'adresse, en px (4 à 40)."),
+    ("Barre", "show-nav-buttons", "true", "Boutons précédent et suivant dans la barre (true ou false)."),
+    ("Barre", "show-new-tab-button", "true", "Bouton « + » dans la barre (true ou false)."),
+    ("Barre", "show-settings-button", "true", "Bouton réglages (engrenage) dans la barre (true ou false)."),
+    ("Barre", "show-menu-button", "true", "Bouton menu (⋯) dans la barre (true ou false)."),
+    ("Onglets", "tab-max-width", "0", "Largeur maximale d'un onglet, en px (80 à 600) ; 0 = pas de limite."),
+    ("Onglets", "tab-align", "left", "Onglets alignés à gauche (left) ou centrés (center)."),
+    ("Onglets", "tab-gap", "6", "Espace entre les onglets, en px (0 à 24)."),
+    ("Onglets", "new-tab-position", "end", "Nouvel onglet : à la fin (end) ou juste après l'onglet actif (after-current)."),
+    ("Onglets", "close-tab-select", "right", "Onglet affiché après fermeture de l'onglet actif : right, left ou last-used."),
+    ("Onglets", "last-tab-close", "keep", "Fermer le dernier onglet : keep (rien ne se passe), blank (onglet vide) ou close-window."),
+    ("Suggestions", "suggestions", "true", "Suggestions pendant la saisie (true ou false)."),
+    ("Suggestions", "suggestions-max", "8", "Nombre maximal de suggestions sous la barre (1 à 20)."),
+    ("Suggestions", "suggestions-tabs", "3", "Onglets ouverts au plus parmi les suggestions (0 à 20)."),
+    ("Suggestions", "suggestions-bookmarks", "3", "Favoris au plus parmi les suggestions (0 à 20)."),
+    ("Suggestions", "suggestions-history", "20", "Pages de l'historique au plus parmi les suggestions (0 à 20)."),
+    ("Suggestions", "suggestions-order", "tabs,bookmarks,history", "Ordre des types, après « Rechercher » : tabs, bookmarks et history, séparés par des virgules."),
+    ("Suggestions", "inline-completion", "true", "Complétion en gris du domaine dans le champ (true ou false)."),
+    ("Suggestions", "suggestions-show-domain", "true", "Adresse ou domaine dans les suggestions et les favoris (true ou false) ; false = noms et titres seuls."),
+    ("Recherche", "search", "google", "Moteur : google, duckduckgo, brave, startpage, ecosia ou custom."),
+    ("Recherche", "search-url", "", "Avec search = custom : URL de recherche, {q} = texte cherché."),
+    ("Page vide", "homepage", "plume://newtab", "Page des nouveaux onglets et fenêtres : plume://newtab ou une URL."),
+    ("Page vide", "newtab-text", "Plume", "Texte au centre de la page nouvel onglet ; vide = rien."),
+    ("Page vide", "show-bookmarks", "true", "Favoris (bookmarks.txt) sur la page vide (true ou false)."),
+    ("Fenêtre", "window-width", "1200", "Largeur d'une nouvelle fenêtre, en px (400 à 10000)."),
+    ("Fenêtre", "window-height", "800", "Hauteur d'une nouvelle fenêtre, en px (300 à 10000)."),
+    ("Fenêtre", "remember-window", "false", "Rouvrir la fenêtre à la taille et à la position de la dernière fermeture (true ou false)."),
+    ("Fenêtre", "default-zoom", "100", "Zoom des pages, en % (30 à 300)."),
+    ("Fenêtre", "remember-zoom", "false", "Mémoriser le zoom choisi pour chaque site (true ou false)."),
     ("Confidentialité", "history", "true", "Enregistrer l'historique (true ou false)."),
+    ("Confidentialité", "clear-history-on-exit", "false", "Effacer l'historique en quittant Plume (true ou false)."),
     ("Confidentialité", "adblock", "true", "Bloqueur de pubs et de traqueurs, macOS (true ou false)."),
     ("Confidentialité", "private-accent", "#8a869c", "Teinte de la barre des fenêtres privées (#rrggbb)."),
     ("Confidentialité", "private-shortcut-enabled", "true", "Raccourci de new_private_window actif (true ou false)."),
+    ("Confidentialité", "user-agent", "", "User-agent envoyé aux sites (nouveaux onglets) ; vide = celui du système."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
+    ("CSS", "ui-css", "", "Fichier CSS chargé après le style de Plume (barre, suggestions, menu, pages internes) ; chemin absolu ou relatif au dossier de config.txt."),
 ];
+
+/// Ordre des catégories de `--show-default-config` et du README.
+pub const GROUPS: &[&str] = &[
+    "Thème", "Couleurs des éléments", "Opacités", "Police", "Barre", "Onglets", "Formes", "Animations",
+    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Confidentialité", "Performance", "CSS",
+];
+
+/// Toutes les clés documentées, par catégorie : (groupe, clé, défaut, commentaire).
+pub fn documented_keys() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    let all = KEYS.iter().copied().chain(style::STYLE.iter().map(|s| (s.group, s.key, s.default, s.help)));
+    let mut v: Vec<_> = all.collect();
+    v.sort_by_key(|k| GROUPS.iter().position(|g| *g == k.0).unwrap_or(GROUPS.len()));
+    v
+}
 
 fn parse_bool(v: &str) -> Result<bool, String> {
     match v.to_ascii_lowercase().as_str() {
@@ -356,6 +481,81 @@ fn parse_homepage(v: &str) -> Result<String, String> {
     }
 }
 
+fn parse_mode(v: &str) -> Option<ThemePref> {
+    match v.to_ascii_lowercase().as_str() {
+        "system" | "auto" => Some(ThemePref::System),
+        "light" => Some(ThemePref::Light),
+        "dark" => Some(ThemePref::Dark),
+        _ => None,
+    }
+}
+
+/// « nom » ou « light:nom1,dark:nom2 » (ordre libre), noms vérifiés.
+fn parse_theme_spec(v: &str) -> Result<String, String> {
+    let err = || "nom de thème, ou light:nom1,dark:nom2, attendu".to_owned();
+    if !v.contains(':') {
+        return style::valid_theme_name(v).then(|| v.to_owned()).ok_or_else(err);
+    }
+    let (mut light, mut dark) = (None, None);
+    for part in v.split(',') {
+        let (k, name) = part.split_once(':').ok_or_else(err)?;
+        let name = name.trim();
+        if !style::valid_theme_name(name) {
+            return Err(err());
+        }
+        match k.trim().to_ascii_lowercase().as_str() {
+            "light" => light = Some(name),
+            "dark" => dark = Some(name),
+            _ => return Err(err()),
+        }
+    }
+    match (light, dark) {
+        (Some(l), Some(d)) => Ok(format!("light:{l},dark:{d}")),
+        _ => Err(err()),
+    }
+}
+
+/// (thème clair, thème sombre) d'une spécification déjà vérifiée.
+pub fn theme_names(spec: &str) -> (&str, &str) {
+    match spec.strip_prefix("light:").and_then(|r| r.split_once(",dark:")) {
+        Some((l, d)) => (l, d),
+        None => (spec, spec),
+    }
+}
+
+/// Thème intégré (style::THEMES).
+pub fn builtin_theme(name: &str) -> Option<String> {
+    style::THEMES.iter().find(|t| t.0 == name).map(|t| t.1.to_owned())
+}
+
+/// Lit un fichier de thème : seules les clés de couleur et d'opacité sont acceptées.
+fn parse_theme(name: &str, text: &str, warnings: &mut Vec<String>) -> Config {
+    let mut t = Config { keybinds: Vec::new(), ..Config::default() };
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = format!("thème « {name} », ligne {}", n + 1);
+        let Some((k, v)) = line.split_once('=') else {
+            warnings.push(format!("{at} : « {line} » ignorée"));
+            continue;
+        };
+        let key = canonical(k);
+        let base = key.strip_prefix("light-").or_else(|| key.strip_prefix("dark-")).unwrap_or(&key);
+        let allowed = matches!(base, "background" | "foreground" | "accent")
+            || style::find(&key).is_some_and(|(s, _)| matches!(s.kind, Kind::Color | Kind::Opacity));
+        if !allowed {
+            warnings.push(format!("{at} : clé « {} » ignorée (couleurs et opacités seulement)", k.trim()));
+            continue;
+        }
+        if let Err(e) = t.set(&key, v.trim()) {
+            warnings.push(format!("{at} : valeur « {} » invalide pour {key} ({e})", v.trim()));
+        }
+    }
+    t
+}
+
 /// Nom canonique d'une clé : minuscules, « _ » → « - » (anciens noms : unload_after…).
 pub fn canonical(key: &str) -> String {
     key.trim().to_ascii_lowercase().replace('_', "-")
@@ -364,14 +564,91 @@ pub fn canonical(key: &str) -> String {
 impl Config {
     /// Applique une ligne `key = value` ; `Err` = valeur invalide (rien n'est changé).
     fn set(&mut self, key: &str, v: &str) -> Result<(), String> {
+        if let Some((sk, scheme)) = style::find(key) {
+            return self.set_style(sk, scheme, v);
+        }
         match key {
-            "theme" => {
-                self.theme = match v.to_ascii_lowercase().as_str() {
-                    "system" | "auto" => ThemePref::System,
-                    "light" => ThemePref::Light,
-                    "dark" => ThemePref::Dark,
-                    _ => return Err("system, light ou dark attendu".into()),
+            "theme" => match parse_mode(v) {
+                Some(mode) => {
+                    self.theme = mode;
+                    self.themes.clear();
                 }
+                None => self.themes = parse_theme_spec(v)?,
+            },
+            "appearance" => self.theme = parse_mode(v).ok_or("system, light ou dark attendu")?,
+            "new-tab-position" => {
+                self.new_tab_after_current = match v.to_ascii_lowercase().as_str() {
+                    "end" => false,
+                    "after-current" => true,
+                    _ => return Err("end ou after-current attendu".into()),
+                }
+            }
+            "close-tab-select" => {
+                self.close_select = match v.to_ascii_lowercase().as_str() {
+                    "right" => CloseSelect::Right,
+                    "left" => CloseSelect::Left,
+                    "last-used" => CloseSelect::LastUsed,
+                    _ => return Err("right, left ou last-used attendu".into()),
+                }
+            }
+            "last-tab-close" => {
+                self.last_tab = match v.to_ascii_lowercase().as_str() {
+                    "keep" => LastTab::Keep,
+                    "blank" => LastTab::Blank,
+                    "close-window" => LastTab::CloseWindow,
+                    _ => return Err("keep, blank ou close-window attendu".into()),
+                }
+            }
+            "suggestions" => self.suggestions = parse_bool(v)?,
+            "suggestions-tabs" => self.suggest_tabs = parse_num(v, 0.0, 20.0)? as usize,
+            "suggestions-bookmarks" => self.suggest_bookmarks = parse_num(v, 0.0, 20.0)? as usize,
+            "suggestions-history" => self.suggest_history = parse_num(v, 0.0, 20.0)? as usize,
+            "suggestions-order" => {
+                let mut order = [""; 3];
+                let parts: Vec<String> = v.split(',').map(|x| x.trim().to_ascii_lowercase()).collect();
+                for (i, part) in parts.iter().enumerate() {
+                    let kind = SUGGEST_KINDS.iter().find(|k| **k == part).filter(|k| !order.contains(*k));
+                    match (i < 3, kind) {
+                        (true, Some(k)) => order[i] = k,
+                        _ => return Err("tabs, bookmarks et history, chacun une fois, attendus".into()),
+                    }
+                }
+                if parts.len() != 3 {
+                    return Err("tabs, bookmarks et history, chacun une fois, attendus".into());
+                }
+                self.suggest_order = order;
+            }
+            "inline-completion" => self.inline_completion = parse_bool(v)?,
+            "suggestions-show-domain" => self.suggest_domain = parse_bool(v)?,
+            "search-shortcut" => {
+                let (word, url) = v.split_once('=').ok_or("mot=URL attendu (ex. yt=https://…{q})")?;
+                let (word, url) = (word.trim().to_lowercase(), url.trim());
+                if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err("mot sans espace attendu avant « = »".into());
+                }
+                if !(url.starts_with("https://") || url.starts_with("http://")) || !url.contains("{q}") || url.contains(char::is_whitespace) {
+                    return Err("URL http(s):// contenant {q} attendue".into());
+                }
+                self.shortcuts.retain(|s| s.0 != word);
+                self.shortcuts.push((word, url.into()));
+            }
+            "window-width" => self.window_width = parse_num(v, 400.0, 10000.0)?.round(),
+            "window-height" => self.window_height = parse_num(v, 300.0, 10000.0)?.round(),
+            "remember-window" => self.remember_window = parse_bool(v)?,
+            "default-zoom" => self.default_zoom = parse_num(v.trim_end_matches('%'), 30.0, 300.0)? / 100.0,
+            "remember-zoom" => self.remember_zoom = parse_bool(v)?,
+            "clear-history-on-exit" => self.clear_history_on_exit = parse_bool(v)?,
+            "user-agent" => {
+                if v.len() > 512 || v.chars().any(char::is_control) {
+                    return Err("texte d'une ligne de 512 caractères au plus attendu".into());
+                }
+                self.user_agent = v.into();
+            }
+            "ui-css" => {
+                if v.chars().any(char::is_control) {
+                    return Err("chemin de fichier attendu".into());
+                }
+                self.ui_css = v.into();
             }
             "background" => {
                 let c = parse_color(v)?;
@@ -457,7 +734,10 @@ impl Config {
     /// Reprend dans `prev` la valeur d'une clé dont toutes les lignes étaient invalides.
     fn keep(&mut self, prev: &Config, key: &str) {
         match key {
-            "theme" => self.theme = prev.theme,
+            "theme" => {
+                self.theme = prev.theme;
+                self.themes = prev.themes.clone();
+            }
             "background" | "foreground" | "accent" | "light-background" | "light-foreground" | "light-accent"
             | "dark-background" | "dark-foreground" | "dark-accent" => {
                 let (light, dark) = (&prev.light, &prev.dark);
@@ -496,13 +776,94 @@ impl Config {
             "private-accent" => self.private_accent = prev.private_accent,
             "private-shortcut-enabled" => self.private_shortcut = prev.private_shortcut,
             "unload-after" => self.unload_after = prev.unload_after,
-            _ => {}
+            "appearance" => self.theme = prev.theme,
+            "new-tab-position" => self.new_tab_after_current = prev.new_tab_after_current,
+            "close-tab-select" => self.close_select = prev.close_select,
+            "last-tab-close" => self.last_tab = prev.last_tab,
+            "suggestions" => self.suggestions = prev.suggestions,
+            "suggestions-tabs" => self.suggest_tabs = prev.suggest_tabs,
+            "suggestions-bookmarks" => self.suggest_bookmarks = prev.suggest_bookmarks,
+            "suggestions-history" => self.suggest_history = prev.suggest_history,
+            "suggestions-order" => self.suggest_order = prev.suggest_order,
+            "inline-completion" => self.inline_completion = prev.inline_completion,
+            "suggestions-show-domain" => self.suggest_domain = prev.suggest_domain,
+            "window-width" => self.window_width = prev.window_width,
+            "window-height" => self.window_height = prev.window_height,
+            "remember-window" => self.remember_window = prev.remember_window,
+            "default-zoom" => self.default_zoom = prev.default_zoom,
+            "remember-zoom" => self.remember_zoom = prev.remember_zoom,
+            "clear-history-on-exit" => self.clear_history_on_exit = prev.clear_history_on_exit,
+            "user-agent" => self.user_agent = prev.user_agent.clone(),
+            "ui-css" => self.ui_css = prev.ui_css.clone(),
+            // search-shortcut : une ligne invalide est ignorée, les autres restent.
+            "search-shortcut" => {}
+            key => {
+                if let Some((sk, scheme)) = style::find(key) {
+                    self.keep_style(prev, sk, scheme);
+                }
+            }
         }
+    }
+
+    /// Clé de style : couleur (par thème) ou valeur CSS.
+    fn set_style(&mut self, sk: &'static style::StyleKey, scheme: Scheme, v: &str) -> Result<(), String> {
+        if sk.kind == Kind::Color {
+            let c = parse_color(v)?;
+            for p in match scheme {
+                Scheme::Both => vec![&mut self.light, &mut self.dark],
+                Scheme::Light => vec![&mut self.light],
+                Scheme::Dark => vec![&mut self.dark],
+            } {
+                match c {
+                    Some(c) => p.fine.insert(sk.var, c),
+                    None => p.fine.remove(sk.var),
+                };
+            }
+            return Ok(());
+        }
+        // Valeur par défaut : rien à émettre (le HTML a le même repli).
+        match style::css_value(sk.kind, v)? {
+            Some(css) if style::css_value(sk.kind, sk.default) != Ok(Some(css.clone())) => self.style.insert(sk.key, css),
+            _ => self.style.remove(sk.key),
+        };
+        Ok(())
+    }
+
+    fn keep_style(&mut self, prev: &Config, sk: &'static style::StyleKey, scheme: Scheme) {
+        if sk.kind != Kind::Color {
+            match prev.style.get(sk.key) {
+                Some(v) => self.style.insert(sk.key, v.clone()),
+                None => self.style.remove(sk.key),
+            };
+            return;
+        }
+        let pairs = match scheme {
+            Scheme::Both => vec![(&mut self.light, &prev.light), (&mut self.dark, &prev.dark)],
+            Scheme::Light => vec![(&mut self.light, &prev.light)],
+            Scheme::Dark => vec![(&mut self.dark, &prev.dark)],
+        };
+        for (p, old) in pairs {
+            match old.fine.get(sk.var) {
+                Some(c) => p.fine.insert(sk.var, *c),
+                None => p.fine.remove(sk.var),
+            };
+        }
+    }
+
+    /// Valeur d'une clé de style (hors couleurs), ou None si elle n'est pas réglée.
+    pub fn style(&self, key: &str) -> Option<&str> {
+        self.style.get(key).map(String::as_str)
     }
 
     /// Lit le fichier. `prev` = configuration en cours (valeurs gardées si invalides).
     /// Renvoie aussi les avertissements, un par ligne fautive.
+    #[cfg(test)]
     pub fn parse(text: &str, prev: &Config) -> (Config, Vec<String>) {
+        Self::parse_with(text, prev, &builtin_theme)
+    }
+
+    /// Comme `parse`, avec les thèmes lus par `themes` (nom → contenu du fichier).
+    pub fn parse_with(text: &str, prev: &Config, themes: &dyn Fn(&str) -> Option<String>) -> (Config, Vec<String>) {
         let mut c = Config::default();
         let mut warnings = Vec::new();
         let (mut valid, mut invalid): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -553,7 +914,50 @@ impl Config {
                 c.search_url = prev.search_url.clone();
             }
         }
+        // Une ligne appearance fixe l'apparence ; sinon un thème introuvable rend aussi la précédente.
+        let has_appearance = text.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| canonical(k) == "appearance"));
+        c.apply_themes(prev, themes, has_appearance, &mut warnings);
         (c, warnings)
+    }
+
+    /// Couleurs du thème (theme = nom ou light:a,dark:b) sous celles de config.txt. Thème
+    /// introuvable : avertissement et thème précédent.
+    fn apply_themes(&mut self, prev: &Config, themes: &dyn Fn(&str) -> Option<String>, has_appearance: bool, warnings: &mut Vec<String>) {
+        if self.themes.is_empty() {
+            return;
+        }
+        let load = |spec: &str, warnings: &mut Vec<String>| -> Result<(Palette, Palette, BTreeMap<&'static str, String>), String> {
+            let (light, dark) = theme_names(spec);
+            let mut read = |name: &str| -> Result<Config, String> {
+                let text = themes(name).ok_or_else(|| name.to_owned())?;
+                Ok(parse_theme(name, &text, warnings))
+            };
+            let l = read(light)?;
+            let d = if dark == light { l.clone() } else { read(dark)? };
+            let mut style = l.style.clone();
+            for (k, v) in d.style {
+                style.entry(k).or_insert(v);
+            }
+            Ok((l.light, d.dark, style))
+        };
+        let resolved = match load(&self.themes, warnings) {
+            Ok(t) => Some(t),
+            Err(name) => {
+                warnings.push(format!("thème « {name} » introuvable (dossier themes/ ou thèmes intégrés), thème précédent gardé"));
+                self.themes = prev.themes.clone();
+                if !has_appearance {
+                    self.theme = prev.theme;
+                }
+                if self.themes.is_empty() { None } else { load(&self.themes, &mut Vec::new()).ok() }
+            }
+        };
+        if let Some((light, dark, style)) = resolved {
+            self.light = std::mem::take(&mut self.light).over(&light);
+            self.dark = std::mem::take(&mut self.dark).over(&dark);
+            for (k, v) in style {
+                self.style.entry(k).or_insert(v);
+            }
+        }
     }
 
     /// URL de recherche, {q} = texte cherché.
@@ -576,13 +980,23 @@ pub fn default_config_text() -> String {
         "# Configuration de Plume : valeurs par défaut.\n# Une option par ligne, « clé = valeur » ; les lignes qui commencent par # sont ignorées.\n",
     );
     let mut group = "";
-    for (g, key, value, help) in KEYS {
-        if *g != group {
+    for (g, key, value, help) in documented_keys() {
+        if g != group {
             group = g;
             out.push_str(&format!("\n# --- {g} ---\n\n"));
+            if g == "Couleurs des éléments" {
+                out.push_str("# Chaque couleur existe aussi en light-<clé> et dark-<clé> (un seul thème).\n");
+            }
         }
         out.push_str(format!("# {help}\n{key} = {value}").trim_end());
         out.push('\n');
+        if key == "search-url" {
+            out.push_str(
+                "# Raccourcis de recherche, répétable : search-shortcut = <mot>=<URL avec {q}>.\n\
+                 # « yt chat » cherche « chat » avec ce raccourci. Exemple :\n\
+                 # search-shortcut = yt=https://www.youtube.com/results?search_query={q}\n",
+            );
+        }
     }
     out.push_str(
         "\n# --- Raccourcis ---\n\n# keybind = <touches>=<action>, répétable. Modificateurs : cmd (ou super), ctrl, alt, shift.\n\
@@ -700,7 +1114,8 @@ mod tests {
         assert_eq!(c.bar_height, 48.0); // une ligne valide, puis une invalide → la valide
         assert_eq!(w.len(), 5, "{w:?}");
         assert!(w[0].starts_with("ligne 1 : valeur « 99 » invalide pour font-size"), "{}", w[0]);
-        assert!(w[4].contains("« not a line »"));
+        assert!(w[3].contains("« not a line »"));
+        assert!(w[4].contains("thème « rose » introuvable"), "{}", w[4]);
         // Retirer une ligne revient à la valeur par défaut.
         assert_eq!(Config::parse("", &prev).0.font_size, 12.0);
     }
@@ -770,5 +1185,85 @@ mod tests {
         // Ancien nom réécrit avec le nouveau, à la même place.
         assert_eq!(set_value("a = 1\nunload_after = 3\nb = 2", "unload-after", "0"), "a = 1\nunload-after = 0\nb = 2\n");
         assert_eq!(set_value("", "theme", "dark"), "theme = dark\n");
+    }
+
+    #[test]
+    fn themes_and_fine_colors() {
+        let d = Config::default();
+        // Thème intégré, puis couleur de config.txt par-dessus.
+        let (c, w) = Config::parse("theme = sepia\nlight-background = #ffffff\n", &d);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.themes, "sepia");
+        assert_eq!(c.theme, ThemePref::System);
+        assert_eq!(c.light.background, Some(Rgb(255, 255, 255)));
+        assert_eq!(c.dark.background, Some(Rgb(0x21, 0x1c, 0x17)));
+        assert_eq!(c.light.fine.get("field"), Some(&Rgb(0xfb, 0xf7, 0xf0)));
+        // Un thème par apparence, et appearance à part.
+        let (c, w) = Config::parse("theme = dark:ink, light:graphite\nappearance = dark\n", &d);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((c.themes.as_str(), c.theme), ("light:graphite,dark:ink", ThemePref::Dark));
+        assert_eq!(c.dark.background, Some(Rgb(0, 0, 0)));
+        assert_eq!(c.light.background, Some(Rgb(0xe9, 0xea, 0xec)));
+        assert_eq!(c.style("tab-inactive-opacity"), Some("0.6")); // opacité du thème ink
+        // theme = dark : l'apparence seule, sans thème de couleurs.
+        let (c, _) = Config::parse("theme = dark\n", &d);
+        assert_eq!((c.themes.as_str(), c.theme), ("", ThemePref::Dark));
+        // Fichier de thème : couleurs et opacités seulement.
+        let files = |name: &str| (name == "mien").then(|| "bar-background = #101010\nbar-height = 60\n".to_owned());
+        let (c, w) = Config::parse_with("theme = mien\n", &d, &files);
+        assert_eq!(c.light.fine.get("bar-bg"), Some(&Rgb(16, 16, 16)));
+        assert_eq!(c.bar_height, 40.0);
+        assert_eq!(w.len(), 1, "{w:?}");
+        // Couleur fine par thème, clé invalide gardée.
+        let (c, w) = Config::parse("dark-tab-indicator-color = #ff0000\nmenu-radius = 99\nshadow = false\n", &d);
+        assert_eq!((c.dark.fine.get("tab-mark"), c.light.fine.get("tab-mark")), (Some(&Rgb(255, 0, 0)), None));
+        assert_eq!((c.style("menu-radius"), c.style("shadow")), (None, Some("false")));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(Config::parse("theme = a/b\n", &d).1[0].contains("thème"));
+    }
+
+    #[test]
+    fn behaviour_keys() {
+        let d = Config::default();
+        let text = "new-tab-position = after-current\nclose-tab-select = last-used\nlast-tab-close = close-window\n\
+                    suggestions-order = history, tabs, bookmarks\nsuggestions-history = 4\ninline-completion = false\n\
+                    search-shortcut = YT=https://www.youtube.com/results?search_query={q}\nsearch-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}\n\
+                    window-width = 900\ndefault-zoom = 125%\nremember-zoom = true\nclear-history-on-exit = true\nuser-agent = Mozilla/5.0 Test\nui-css = ui.css\n";
+        let (c, w) = Config::parse(text, &d);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.new_tab_after_current);
+        assert_eq!((c.close_select, c.last_tab), (CloseSelect::LastUsed, LastTab::CloseWindow));
+        assert_eq!(c.suggest_order, ["history", "tabs", "bookmarks"]);
+        assert_eq!((c.suggest_history, c.inline_completion), (4, false));
+        assert_eq!(c.shortcuts.len(), 2);
+        assert_eq!(c.shortcuts[0].0, "yt");
+        assert_eq!((c.window_width, c.default_zoom), (900.0, 1.25));
+        assert!(c.remember_zoom && c.clear_history_on_exit);
+        assert_eq!((c.user_agent.as_str(), c.ui_css.as_str()), ("Mozilla/5.0 Test", "ui.css"));
+        // Valeurs invalides : précédentes gardées.
+        let bad = "suggestions-order = tabs,tabs,history\nsearch-shortcut = yt=ftp://x\nsearch-shortcut = yt=https://x/\n\
+                   last-tab-close = maybe\ndefault-zoom = 900\n";
+        let (c2, w) = Config::parse(bad, &c);
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert_eq!(c2.suggest_order, ["history", "tabs", "bookmarks"]);
+        assert_eq!((c2.last_tab, c2.default_zoom), (LastTab::CloseWindow, 1.25));
+        assert!(c2.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn readme_documents_every_key() {
+        let readme = include_str!("../README.md");
+        for (_, key, _, _) in documented_keys() {
+            assert!(readme.contains(&format!("| `{key}` |")), "{key} absent du README");
+        }
+    }
+
+    #[test]
+    fn every_documented_key_parses_its_default() {
+        let keys = documented_keys();
+        assert_eq!(keys.iter().filter(|k| !GROUPS.contains(&k.0)).count(), 0);
+        let (c, w) = Config::parse(&default_config_text(), &Config::default());
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.style.is_empty(), "{:?}", c.style);
     }
 }

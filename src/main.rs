@@ -10,10 +10,11 @@ mod menu;
 mod prefs;
 mod private;
 mod settings;
+mod style;
 mod watch;
 mod window;
 
-use std::{cell::Cell, path::PathBuf, time::{Duration, Instant, SystemTime}};
+use std::{cell::{Cell, RefCell}, path::PathBuf, time::{Duration, Instant, SystemTime}};
 
 use muda::MenuEvent;
 use tao::{
@@ -24,16 +25,19 @@ use tao::{
 
 use crate::{
     adblock::{Blocker, start_blocker},
-    bar::{inline_completion, js_str, normalize, suggest_js, suggestions},
+    bar::{inline_completion, is_search_url, js_str, resolve, suggest_js, suggestions},
     bookmarks::Bookmarks,
-    config::{Action, Config},
+    config::{Action, Config, LastTab},
     guard::Trust,
     history::History,
     library::{HISTORY_FLUSH, records},
     menu::Menus,
-    prefs::{appearance_css, bg_color, config_dir, data_dir, effective_theme, read_config, set_pages, warnings_notice},
+    prefs::{
+        SiteZoom, appearance_css, bg_color, config_dir, data_dir, effective_theme, load_ui_css, parse_config, read_config, read_geometry,
+        set_pages, warnings_notice, watched_files, write_geometry,
+    },
     private::Private,
-    window::{Shared, Win, bar_bounds, create_window, load, logical_size, raise, tabs_to_unload, title_bar_double_click, zoom_step},
+    window::{Shared, TabPrefs, Win, bar_bounds, create_window, load, logical_size, raise, tabs_to_unload, title_bar_double_click, zoom_step},
 };
 
 /// Pages locales. Sous Windows, wry les sert en http://plume.<nom>/ (réécriture de with_url) :
@@ -130,6 +134,14 @@ struct App {
     pending_notice: Option<String>,
     /// Fenêtres privées demandées : créées par la boucle (qui a accès à la cible tao).
     want_private: usize,
+    /// Thèmes et ui-css lus, avec leur date de modification (rechargement à chaud).
+    watched: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Zoom mémorisé par site (remember-zoom).
+    zooms: SiteZoom,
+    /// Dernière taille et position d'une fenêtre (remember-window) : x, y, largeur, hauteur.
+    geometry: Option<(f64, f64, f64, f64)>,
+    /// La dernière fenêtre a été fermée (last-tab-close = close-window) : quitter.
+    quit: bool,
 }
 
 impl App {
@@ -164,6 +176,61 @@ impl App {
     }
 
     /// Déchargement : drop des webviews inactifs, on ne garde que l'URL et le titre.
+    /// Ferme l'onglet `i` de la fenêtre `t`. Dernier onglet : selon last-tab-close. Rend
+    /// `true` si la fenêtre a été fermée.
+    fn close_tab(&mut self, t: usize, i: usize) -> bool {
+        if self.wins[t].tabs.len() > 1 {
+            self.wins[t].close(&self.shared, i);
+            return false;
+        }
+        match self.cfg.last_tab {
+            LastTab::Keep => false,
+            LastTab::Blank => {
+                let id = self.new_id();
+                if self.wins[t].open(&self.shared, id, NEWTAB) {
+                    let old = self.wins[t].tabs.iter().position(|tab| tab.id != id).unwrap_or(0);
+                    self.wins[t].close(&self.shared, old);
+                    let bar = &self.wins[t].bar;
+                    let _ = bar.focus();
+                    let _ = bar.evaluate_script("edit('')");
+                }
+                false
+            }
+            LastTab::CloseWindow => {
+                self.close_window(t);
+                self.render_all();
+                true
+            }
+        }
+    }
+
+    /// Ferme la fenêtre `t` ; la dernière : Plume quitte (`quit`).
+    fn close_window(&mut self, t: usize) {
+        let w = self.wins.remove(t);
+        self.geometry = window::geometry(&w.window).or(self.geometry);
+        drop(w);
+        if self.wins.is_empty() {
+            self.quit = true;
+        } else {
+            self.sync_menu();
+        }
+    }
+
+    /// En quittant : taille de la fenêtre (remember-window), historique écrit ou effacé
+    /// (clear-history-on-exit).
+    fn on_exit(&mut self) {
+        if self.cfg.remember_window
+            && let Some(g) = self.target(None).and_then(|t| window::geometry(&self.wins[t].window)).or(self.geometry)
+        {
+            write_geometry(g);
+        }
+        if self.cfg.clear_history_on_exit {
+            self.history.clear();
+        } else {
+            self.history.flush();
+        }
+    }
+
     fn unload_idle(&mut self, now: Instant) {
         let Some(after) = self.unload() else { return };
         if now < self.next_check {
@@ -220,10 +287,15 @@ impl App {
                 }
             }
             Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                let private = self.wins[t].private.is_some();
                 let tab = &mut self.wins[t].tabs[active];
-                tab.zoom = zoom_step(tab.zoom, a);
+                tab.zoom = zoom_step(tab.zoom, a, self.cfg.default_zoom);
                 if let Some(view) = &tab.view {
                     let _ = view.zoom(tab.zoom);
+                }
+                // remember-zoom : retenu pour le site (rien n'est écrit en fenêtre privée).
+                if self.cfg.remember_zoom && !private && let Some(host) = adblock::host(&tab.url) {
+                    self.zooms.set(&host, tab.zoom, self.cfg.default_zoom);
                 }
             }
             Action::NewPrivateWindow => self.want_private += 1,
@@ -287,8 +359,8 @@ impl App {
                 let w = &self.wins[t];
                 let now = history::now();
                 let marks = &self.bookmarks.items;
-                let rows = suggestions(&text, self.search(), &w.tabs, w.active, marks, &self.history, now, self.cfg.suggestions_max);
-                let completion = inline_completion(&text, &w.tabs, &self.history, now);
+                let rows = suggestions(&text, &self.cfg, &w.tabs, w.active, marks, &self.history, now);
+                let completion = if self.cfg.inline_completion { inline_completion(&text, &w.tabs, &self.history, now) } else { None };
                 let _ = w.bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
                 return;
             }
@@ -337,7 +409,7 @@ impl App {
                 self.send_settings(); // liste des exceptions
             }
             Msg::Navigate(input) => {
-                let url = normalize(&input, self.search());
+                let url = resolve(&input, &self.cfg);
                 // load_url ne réécrit pas les protocoles personnalisés sous Windows.
                 #[cfg(target_os = "windows")]
                 let url = match url.strip_prefix("plume://") {
@@ -353,7 +425,7 @@ impl App {
                 self.wins[t].open(&self.shared, id, &home);
             }
             Msg::OpenNew(input) => {
-                let (id, url) = (self.new_id(), normalize(&input, self.search()));
+                let (id, url) = (self.new_id(), resolve(&input, &self.cfg));
                 self.wins[t].open(&self.shared, id, &url);
             }
             Msg::OpenTab(from, url) => {
@@ -363,11 +435,16 @@ impl App {
                 }
             }
             Msg::CloseTab => {
-                let w = &mut self.wins[t];
-                let i = w.active;
-                w.close(&self.shared, i);
+                let i = self.wins[t].active;
+                if self.close_tab(t, i) {
+                    return;
+                }
             }
-            Msg::CloseAt(i) => self.wins[t].close(&self.shared, i),
+            Msg::CloseAt(i) => {
+                if self.close_tab(t, i) {
+                    return;
+                }
+            }
             Msg::Switch(i) => self.wins[t].switch(&self.shared, i),
             Msg::OpenSettings => self.open_settings(t),
             Msg::OpenHistory => self.open_page(t, "history", HISTORY),
@@ -379,6 +456,14 @@ impl App {
                     tab.url = url;
                     tab.loading = true;
                     tab.fresh_title = false;
+                    // remember-zoom : zoom du site, sinon zoom par défaut.
+                    if self.cfg.remember_zoom {
+                        let zoom = adblock::host(&tab.url).and_then(|h| self.zooms.get(&h)).unwrap_or(self.cfg.default_zoom);
+                        if (zoom - tab.zoom).abs() > 1e-6 && let Some(view) = &tab.view {
+                            tab.zoom = zoom;
+                            let _ = view.zoom(zoom);
+                        }
+                    }
                 }
             }
             Msg::Loaded(id, url) => {
@@ -389,7 +474,9 @@ impl App {
                     tab.url = url;
                     tab.loading = false;
                     // Fenêtre privée : rien dans l'historique.
-                    if self.cfg.history && !private && records(&tab.url, &search) {
+                    // Résultats d'un raccourci de recherche : pas plus enregistrés qu'une recherche.
+                    let shortcut = self.cfg.shortcuts.iter().any(|(_, t)| is_search_url(&tab.url, t));
+                    if self.cfg.history && !private && records(&tab.url, &search) && !shortcut {
                         let title = if tab.fresh_title { tab.title.as_str() } else { "" };
                         self.history.visit(&tab.url, title, history::now());
                     }
@@ -433,7 +520,8 @@ fn main() -> wry::Result<()> {
     let config_dir = config_dir();
     let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
     let (text, config_mtime) = read_config(config_path.as_deref());
-    let (cfg, warnings) = Config::parse(&text, &Config::default());
+    let (cfg, mut warnings) = parse_config(&text, &Config::default());
+    warnings.extend(load_ui_css(&cfg));
     for w in &warnings {
         eprintln!("plume: config.txt, {w}");
     }
@@ -444,7 +532,14 @@ fn main() -> wry::Result<()> {
         blocker: Blocker::new(cfg.adblock, allowlist),
         bar_h: Cell::new(cfg.bar_height),
         theme: Cell::new(cfg.theme),
+        prefs: Cell::new(TabPrefs::of(&cfg)),
+        user_agent: RefCell::new(cfg.user_agent.clone()),
     };
+    // remember-window : la première fenêtre reprend la taille de la dernière fermeture.
+    let saved = cfg.remember_window.then(read_geometry).flatten();
+    if let Some((_, _, w, h)) = saved {
+        shared.prefs.set(TabPrefs { window: (w, h), ..shared.prefs.get() });
+    }
 
     let menus = Menus::new();
     let p = shared.proxy.clone();
@@ -475,8 +570,15 @@ fn main() -> wry::Result<()> {
         flush_at: None,
         pending_notice: warnings_notice(&warnings),
         want_private: 0,
+        watched: watched_files(&cfg),
+        zooms: SiteZoom::load(),
+        geometry: None,
+        quit: false,
     };
     app.apply_config(cfg);
+    if let Some((x, y, _, _)) = saved {
+        app.wins[0].window.set_outer_position(tao::dpi::LogicalPosition::new(x, y));
+    }
     app.wins[0].window.set_visible(true);
 
     event_loop.run(move |event, target, control_flow| {
@@ -504,16 +606,16 @@ fn main() -> wry::Result<()> {
                 app.menus.menu.init_for_nsapp();
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
-                app.wins.retain(|w| w.id() != window_id); // drop = fenêtre et webviews détruits
-                if app.wins.is_empty() {
-                    app.history.flush();
+                if let Some(t) = app.wins.iter().position(|w| w.id() == window_id) {
+                    app.close_window(t); // drop = fenêtre et webviews détruits
+                }
+                if app.quit {
+                    app.on_exit();
                     *control_flow = ControlFlow::Exit;
-                } else {
-                    app.sync_menu();
                 }
             }
             // ⌘Q passe par ici sans CloseRequested.
-            Event::LoopDestroyed => app.history.flush(),
+            Event::LoopDestroyed => app.on_exit(),
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 app.focused = Some(window_id);
                 app.sync_menu();
@@ -542,6 +644,11 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(Ev(win, msg)) => {
                 app.handle(win, msg);
+                if app.quit {
+                    app.on_exit();
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 // Nouvelle fenêtre privée : premier onglet sur la page d'accueil, barre en saisie.
                 while app.want_private > 0 {
                     app.want_private -= 1;
@@ -620,11 +727,12 @@ mod tests {
     #[test]
     fn zoom_steps() {
         use crate::{config::Action, window::zoom_step};
-        assert_eq!(zoom_step(1.0, Action::ZoomIn), 1.1);
-        assert_eq!(zoom_step(1.0, Action::ZoomOut), 0.9);
-        assert_eq!(zoom_step(3.0, Action::ZoomIn), 3.0);
-        assert_eq!(zoom_step(0.5, Action::ZoomOut), 0.5);
-        assert_eq!(zoom_step(1.75, Action::ZoomReset), 1.0);
+        assert_eq!(zoom_step(1.0, Action::ZoomIn, 1.0), 1.1);
+        assert_eq!(zoom_step(1.0, Action::ZoomOut, 1.0), 0.9);
+        assert_eq!(zoom_step(3.0, Action::ZoomIn, 1.0), 3.0);
+        assert_eq!(zoom_step(0.5, Action::ZoomOut, 1.0), 0.5);
+        assert_eq!(zoom_step(1.75, Action::ZoomReset, 1.0), 1.0);
+        assert_eq!(zoom_step(1.75, Action::ZoomReset, 1.25), 1.25); // default-zoom
     }
 
     #[test]
@@ -646,6 +754,13 @@ tab-align = center", &Config::default());
         assert_eq!(crate::prefs::html_escape("<b>&\""), "&lt;b&gt;&amp;&quot;");
         assert_eq!(crate::prefs::bg_color(tao::window::Theme::Dark, &c), (0, 0, 0, 255));
         assert_eq!(crate::prefs::bg_color(tao::window::Theme::Light, &c), (240, 240, 242, 255));
+        // Clés de style : variables (hors valeurs par défaut), couleurs par thème, règles on/off.
+        let (styled, _) = Config::parse("island-width = 900\nicon-size = 14\nlight-menu-background = #fafafa\nanimations = false\nbookmarks-align = center", &Config::default());
+        let styled = appearance_css(&styled);
+        assert!(styled.contains(";--island-w:900px;--marks-align:center}"), "{styled}");
+        assert!(!styled.contains("--icon:"), "{styled}");
+        assert!(styled.contains("@media (prefers-color-scheme: light){:root{--menu-bg:#fafafa;}}"), "{styled}");
+        assert!(styled.ends_with("{transition:none!important;animation:none!important}"), "{styled}");
     }
 
     #[test]
@@ -696,10 +811,11 @@ tab-align = center", &Config::default());
         for i in 0..20 {
             h.visit(&format!("https://monde{i}.example/"), "", now);
         }
-        let google = "https://www.google.com/search?q={q}";
+        use crate::config::Config;
+        let cfg = |max: usize| Config { suggestions_max: max, ..Config::default() };
 
         // Recherche : en premier, puis l'onglet ouvert (pas l'actif), puis l'historique sans doublon.
-        let rows = suggestions("monde", google, &tabs, 1, &[], &h, now, 8);
+        let rows = suggestions("monde", &cfg(8), &tabs, 1, &[], &h, now);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0, "search");
         assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "Google"));
@@ -708,13 +824,13 @@ tab-align = center", &Config::default());
         assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
 
         // Adresse : « Aller à » en premier, la recherche reste proposée.
-        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &[], &h, now, 8);
+        let rows = suggestions(" lemonde.fr ", &cfg(8), &tabs, 0, &[], &h, now);
         assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].3.as_str()), ("go", "lemonde.fr", "https://lemonde.fr"));
         assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
-        assert!(suggestions("  ", google, &tabs, 0, &[], &h, now, 8).is_empty());
+        assert!(suggestions("  ", &cfg(8), &tabs, 0, &[], &h, now).is_empty());
         // suggestions-max : la recherche d'abord, puis au plus ce nombre de lignes.
-        assert_eq!(suggestions("monde", google, &tabs, 1, &[], &h, now, 3).len(), 3);
-        assert_eq!(suggestions("monde", google, &tabs, 1, &[], &h, now, 1)[0].0, "search");
+        assert_eq!(suggestions("monde", &cfg(3), &tabs, 1, &[], &h, now).len(), 3);
+        assert_eq!(suggestions("monde", &cfg(1), &tabs, 1, &[], &h, now)[0].0, "search");
 
         // Favoris : après les onglets, avant l'historique, sans doublon dans l'historique.
         let marks = [
@@ -722,11 +838,30 @@ tab-align = center", &Config::default());
             Bookmark { name: "Onglet déjà ouvert".into(), url: "https://news.example/".into() },
             Bookmark { name: "Autre".into(), url: "https://autre.example/".into() },
         ];
-        let rows = suggestions("monde", google, &tabs, 0, &marks, &h, now, 8);
+        let rows = suggestions("monde", &cfg(8), &tabs, 0, &marks, &h, now);
         let kinds: Vec<&str> = rows.iter().map(|r| r.0).collect();
         assert_eq!(&kinds[..3], ["search", "tab", "mark"]);
         assert_eq!((rows[2].1.as_str(), rows[2].2.as_str()), ("International", "lemonde.fr"));
         assert!(rows[3..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/international/"));
+
+        // Ordre et nombre par type, raccourci de recherche, domaines masqués.
+        let mut c = cfg(8);
+        c.suggest_order = ["history", "bookmarks", "tabs"];
+        c.suggest_history = 1;
+        c.suggest_tabs = 0;
+        let kinds: Vec<&str> = suggestions("monde", &c, &tabs, 0, &marks, &h, now).iter().map(|r| r.0).collect();
+        assert_eq!(kinds, ["search", "hist", "mark"]);
+        c.shortcuts = vec![("yt".into(), "https://www.youtube.com/results?search_query={q}".into())];
+        let rows = suggestions("yt monde", &c, &tabs, 0, &marks, &h, now);
+        assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "youtube.com (yt)"));
+        assert_eq!(rows[0].3, "https://www.youtube.com/results?search_query=monde");
+        assert_eq!(crate::bar::resolve("YT chat noir", &c), "https://www.youtube.com/results?search_query=chat%20noir");
+        assert_eq!(crate::bar::resolve("yt", &c), "https://www.google.com/search?q=yt");
+        c.suggest_domain = false;
+        let rows = suggestions("monde", &c, &tabs, 0, &marks, &h, now);
+        assert!(rows.iter().filter(|r| r.0 != "search").all(|r| r.2.is_empty()));
+        c.suggestions = false;
+        assert!(suggestions("monde", &c, &tabs, 0, &marks, &h, now).is_empty());
 
         // Complétion en ligne : historique d'abord, sinon onglet ouvert ; rien pour une recherche.
         assert_eq!(crate::bar::inline_completion("lem", &tabs, &h, now).as_deref(), Some("onde.fr"));

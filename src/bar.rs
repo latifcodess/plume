@@ -10,7 +10,7 @@ use crate::{
     Msg,
     adblock::{self, Blocker, Temp},
     bookmarks::{self, Bookmark},
-    config::{self, Action, ENGINES},
+    config::{self, Action, Config, ENGINES},
     history::{self, History},
     is_newtab,
     library::bookmarkable,
@@ -19,8 +19,6 @@ use crate::{
     window::Tab,
 };
 
-/// Au plus MAX_TAB_SUGGESTIONS onglets ouverts parmi les suggestions (suggestions-max).
-pub(crate) const MAX_TAB_SUGGESTIONS: usize = 3;
 /// URL de recherche : {q} remplacé par le texte encodé.
 pub(crate) fn search_url(template: &str, q: &str) -> String {
     template.replace("{q}", &urlencoding::encode(q))
@@ -118,68 +116,110 @@ pub(crate) fn display_url(url: &str) -> String {
 /// - « mark » : nom du favori, info = domaine ; cible = URL.
 pub(crate) type Suggestion = (&'static str, String, String, String);
 
-/// Favoris proposés au plus dans les suggestions.
-pub(crate) const MAX_BOOKMARK_SUGGESTIONS: usize = 3;
-
 /// Lignes « mark » d'une liste de favoris (liste de la page vide).
 pub(crate) fn bookmark_rows<'a>(marks: impl Iterator<Item = &'a Bookmark>) -> Vec<Suggestion> {
     marks.map(|b| ("mark", b.name.clone(), bookmarks::host(&b.url).to_owned(), b.url.clone())).collect()
 }
 
-/// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
-/// ouverts qui correspondent, puis les favoris, puis l'historique classé par pertinence.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn suggestions(
-    text: &str,
-    search: &str,
-    tabs: &[Tab],
-    active: usize,
-    marks: &[Bookmark],
-    history: &History,
-    now: u64,
-    max: usize,
-) -> Vec<Suggestion> {
+/// Raccourci de recherche en tête du texte (« yt chat ») : (mot, texte cherché, modèle d'URL).
+pub(crate) fn shortcut<'a>(text: &'a str, shortcuts: &'a [(String, String)]) -> Option<(&'a str, &'a str, &'a str)> {
+    let (word, rest) = text.trim().split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    let (w, tpl) = shortcuts.iter().find(|(w, _)| w.as_str() == word.to_lowercase())?;
+    (!rest.is_empty()).then_some((w.as_str(), rest, tpl.as_str()))
+}
+
+/// Adresse à ouvrir pour le texte tapé : raccourci de recherche, adresse, ou recherche.
+pub(crate) fn resolve(input: &str, cfg: &Config) -> String {
+    match shortcut(input, &cfg.shortcuts) {
+        Some((_, q, tpl)) => search_url(tpl, q),
+        None => normalize(input, cfg.search_template()),
+    }
+}
+
+/// Suggestions pour le texte tapé : aller à l'adresse ou rechercher (ou le raccourci de
+/// recherche tapé), puis les onglets ouverts, les favoris et l'historique, dans l'ordre et au
+/// plus le nombre de lignes de la config.
+pub(crate) fn suggestions(text: &str, cfg: &Config, tabs: &[Tab], active: usize, marks: &[Bookmark], history: &History, now: u64) -> Vec<Suggestion> {
     let text = text.trim();
     let mut out: Vec<Suggestion> = Vec::new();
-    if text.is_empty() {
+    if text.is_empty() || !cfg.suggestions {
         return out;
     }
-    if is_address(text) {
-        let url = normalize(text, search);
-        out.push(("go", display_url(&url), String::new(), url));
-    }
-    // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
-    out.push(("search", text.into(), engine_label(search), search_url(search, text)));
-
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    let mut open: Vec<&str> = Vec::new();
-    let tab_room = MAX_TAB_SUGGESTIONS.min(max.saturating_sub(out.len()));
-    for (i, t) in tabs.iter().enumerate() {
-        if open.len() == tab_room {
-            break;
+    let max = cfg.suggestions_max;
+    let search = cfg.search_template();
+    // Texte cherché dans les onglets, favoris et historique : sans le mot du raccourci.
+    let mut query = text;
+    if let Some((word, q, tpl)) = shortcut(text, &cfg.shortcuts) {
+        let host = adblock::host(tpl).unwrap_or_default();
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        out.push(("search", q.into(), format!("{host} ({word})"), search_url(tpl, q)));
+        query = q;
+    } else {
+        if is_address(text) {
+            let url = normalize(text, search);
+            out.push(("go", display_url(&url), String::new(), url));
         }
-        let hay = format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase());
-        if i != active && local_page(&t.url).is_none() && words.iter().all(|w| hay.contains(w.as_str())) {
-            open.push(&t.url);
-            out.push(("tab", display_url(&t.url), t.title.clone(), i.to_string()));
-        }
+        // URL de recherche explicite : « lemonde.fr » peut aussi être cherché, pas seulement ouvert.
+        out.push(("search", text.into(), engine_label(search), search_url(search, text)));
     }
-
     out.truncate(max);
-    let mark_room = MAX_BOOKMARK_SUGGESTIONS.min(max.saturating_sub(out.len()));
-    let found_marks = marks.iter().filter(|b| {
-        let hay = format!("{}\n{}", b.name.to_lowercase(), b.url.to_lowercase());
-        !open.contains(&b.url.as_str()) && words.iter().all(|w| hay.contains(w.as_str()))
-    });
-    let found_marks: Vec<&Bookmark> = found_marks.take(mark_room).collect();
-    open.extend(found_marks.iter().map(|b| b.url.as_str()));
-    out.extend(bookmark_rows(found_marks.into_iter()));
-    let room = max.saturating_sub(out.len());
-    let found = history.search(text, room + open.len(), now);
-    for e in found.into_iter().filter(|e| !open.contains(&e.url.as_str())).take(room) {
-        out.push(("hist", display_url(&e.url), e.title.clone(), e.url.clone()));
+
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let matches = |hay: String| words.iter().all(|w| hay.contains(w.as_str()));
+    // Adresses déjà proposées : pas de doublon d'un type à l'autre.
+    let mut seen: Vec<String> = Vec::new();
+    for kind in cfg.suggest_order {
+        let room = max.saturating_sub(out.len());
+        match kind {
+            "tabs" => {
+                let room = room.min(cfg.suggest_tabs);
+                let found: Vec<(usize, &Tab)> = tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| *i != active && local_page(&t.url).is_none() && !seen.contains(&t.url))
+                    .filter(|(_, t)| matches(format!("{}\n{}", t.title.to_lowercase(), t.url.to_lowercase())))
+                    .take(room)
+                    .collect();
+                for (i, t) in found {
+                    seen.push(t.url.clone());
+                    out.push(("tab", display_url(&t.url), t.title.clone(), i.to_string()));
+                }
+            }
+            "bookmarks" => {
+                let room = room.min(cfg.suggest_bookmarks);
+                let found: Vec<&Bookmark> = marks
+                    .iter()
+                    .filter(|b| !seen.contains(&b.url) && matches(format!("{}\n{}", b.name.to_lowercase(), b.url.to_lowercase())))
+                    .take(room)
+                    .collect();
+                seen.extend(found.iter().map(|b| b.url.clone()));
+                out.extend(bookmark_rows(found.into_iter()));
+            }
+            _ => {
+                let room = room.min(cfg.suggest_history);
+                let found = history.search(query, room + seen.len(), now);
+                let found: Vec<_> = found.into_iter().filter(|e| !seen.contains(&e.url)).take(room).collect();
+                for e in found {
+                    seen.push(e.url.clone());
+                    out.push(("hist", display_url(&e.url), e.title.clone(), e.url.clone()));
+                }
+            }
+        }
+    }
+    if !cfg.suggest_domain {
+        out = out.into_iter().map(without_domain).collect();
     }
     out
+}
+
+/// suggestions-show-domain = false : noms et titres seuls, sans adresse ni domaine.
+pub(crate) fn without_domain((kind, main, info, target): Suggestion) -> Suggestion {
+    match kind {
+        "tab" | "hist" if !info.is_empty() => (kind, info, String::new(), target),
+        "tab" | "hist" | "mark" => (kind, main, String::new(), target),
+        _ => (kind, main, info, target),
+    }
 }
 
 /// Complétion en ligne : ce qu'il faut ajouter au texte tapé pour atteindre le domaine (ou le

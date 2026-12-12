@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::{App, bar::{bookmark_rows, is_search_url, js_str}, history_page, local_page};
+use crate::{App, bar::{bookmark_rows, is_search_url, js_str, without_domain}, history_page, local_page};
 
 /// Délai d'écriture groupée de l'historique après une visite.
 pub(crate) const HISTORY_FLUSH: Duration = Duration::from_secs(30);
@@ -48,8 +48,9 @@ impl App {
     /// Appel `bookmarks(favoris, affichés)` : liste de la page vide dans la barre.
     pub(crate) fn bookmarks_js(&self) -> String {
         let rows: Vec<String> = bookmark_rows(self.bookmarks.items.iter())
-            .iter()
-            .map(|(_, name, host, url)| format!("[{},{},{}]", js_str(name), js_str(host), js_str(url)))
+            .into_iter()
+            .map(|row| if self.cfg.suggest_domain { row } else { without_domain(row) })
+            .map(|(_, name, host, url)| format!("[{},{},{}]", js_str(&name), js_str(&host), js_str(&url)))
             .collect();
         format!("bookmarks([{}],{})", rows.join(","), self.cfg.show_bookmarks)
     }

@@ -8,7 +8,7 @@
     --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
     --field: #fff; /* Accent par défaut : neutre, la couleur du texte un peu atténuée (suit --fg). */
     --accent: color-mix(in srgb, var(--fg) 72%, transparent);
-    --ease: 150ms ease;
+    --ease: var(--dur, 150ms) ease;
     /* Réglables par config.txt (style() remplace #user) */
     --bar-h: 40px; --font-size: 12px; --tab-max: none; --tab-justify: flex-start;
     --tab-gap: 6px; --bar-pad: 12px; --addr-pad: 16px;
@@ -23,7 +23,7 @@
   }
   * { margin: 0; box-sizing: border-box; }
   /* La webview fait la hauteur de la barre, plus celle des suggestions pendant la saisie. */
-  html { height: 100%; overflow: hidden; background: var(--bg); }
+  html { height: 100%; overflow: hidden; background: var(--bar-bg, var(--bg)); }
   /* Îlot : autour de lui, la page doit rester visible. Un fond « transparent » ne suffit pas :
      WebKit peint alors le fond par défaut du document, opaque en mode sombre. Un fond non nul
      mais invisible (alpha 1/255) garde la vue réellement transparente, en clair comme en sombre. */
@@ -31,15 +31,15 @@
   body {
     height: var(--bar-h);
     display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
-    background: var(--bg); color: var(--fg); border-bottom: 1px solid var(--line);
-    font: var(--font-size)/1 var(--font);
+    background: var(--bar-bg, var(--bg)); color: var(--fg); border-bottom: 1px solid var(--bar-line, var(--line));
+    font: var(--font-weight, 400) var(--font-size)/1 var(--font); letter-spacing: var(--letter-spacing, 0);
     -webkit-user-select: none; user-select: none; cursor: default;
   }
   html.mac body { padding-left: 80px; } /* place des feux tricolores */
 
   /* Fenêtre privée : barre teintée (private-accent) et petite icône à gauche des onglets. */
   html.private body {
-    background: color-mix(in srgb, var(--private, #8a869c) 13%, var(--bg));
+    background: color-mix(in srgb, var(--private, #8a869c) 13%, var(--bar-bg, var(--bg)));
     border-bottom-color: color-mix(in srgb, var(--private, #8a869c) 30%, transparent);
   }
   #pv { display: none; flex: none; width: 22px; height: 26px; place-items: center; color: var(--private, #8a869c); }
@@ -57,18 +57,19 @@
     display: flex; align-items: center; padding: 0 24px;
   }
   .t.on::after {
-    content: ""; position: absolute; left: 50%; bottom: 1px; width: 18px; height: 2px; margin-left: -9px;
-    border-radius: 1px; background: var(--accent);
+    content: ""; position: absolute; left: 50%; bottom: 1px; width: var(--mark-w, 18px); height: var(--mark-h, 2px);
+    margin-left: calc(var(--mark-w, 18px) / -2); border-radius: 1px; background: var(--tab-mark, var(--accent));
   }
   html.private .t.on::after { background: var(--private, #8a869c); }
   .l {
-    flex: 1; min-width: 0; text-align: center; opacity: .55;
+    flex: 1; min-width: 0; text-align: center; opacity: var(--tab-op, .55); color: var(--tab-fg, var(--fg));
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: opacity var(--ease);
   }
-  .t:hover .l { opacity: .8; }
-  .t.on .l { opacity: 1; }
-  .t.off .l { opacity: .35; } /* onglet déchargé : un cran plus atténué */
-  .t.off:not(.on):hover .l { opacity: .55; }
+  .t:hover .l { opacity: var(--tab-hover-op, .8); }
+  .t.on .l { opacity: 1; color: var(--tab-on-fg, var(--fg)); }
+  /* onglet déchargé : un cran plus atténué */
+  .t.off .l { opacity: var(--tab-off-op, .35); color: var(--tab-off-fg, var(--tab-fg, var(--fg))); }
+  .t.off:not(.on):hover .l { opacity: var(--tab-op, .55); }
 
   /* Bloqueur désactivé sur ce site : petit point à gauche (masqué pendant le chargement) */
   .d { display: none; position: absolute; left: 8px; top: 8px; width: 12px; height: 12px; }
@@ -96,8 +97,11 @@
 
   button {
     flex: none; width: 26px; height: 26px; border: 0; border-radius: 7px; display: grid; place-items: center;
-    background: none; color: var(--muted); opacity: .7; transition: opacity var(--ease), color var(--ease);
+    background: none; color: var(--muted); opacity: var(--btn-op, .7); transition: opacity var(--ease), color var(--ease);
   }
+  /* icon-size : icônes de la barre à la même échelle (le « + » garde ses proportions). */
+  body > button > svg, #pv > svg { width: var(--icon, 14px); height: var(--icon, 14px); }
+  #new > svg { width: calc(var(--icon, 14px) * 6 / 7); height: calc(var(--icon, 14px) * 6 / 7); }
   /* Jamais de fond : au survol, seule l'icône s'éclaircit. */
   button:hover { color: var(--fg); opacity: 1; }
   /* Précédent / suivant impossibles : grisés, sans survol (un bouton désactivé ne reçoit pas de clic). */
@@ -108,12 +112,13 @@
      l'input transparent : même boîte, même police, même marge, donc même position du texte. */
   #field {
     display: none; position: relative; flex: 1; min-width: 0; height: 28px; margin: 0 var(--bar-pad); border-radius: 7px;
-    background: var(--field); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .08);
-    animation: in 150ms ease; cursor: text;
+    background: var(--field); box-shadow: 0 0 0 1px var(--bar-line, var(--line)), 0 1px 3px rgb(0 0 0 / .08);
+    animation: in var(--dur, 150ms) ease; cursor: text;
   }
   #url, #ghost {
     position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 var(--addr-pad); border: 0; outline: none;
-    font: calc(var(--font-size) + 1px) var(--font); background: none; color: var(--fg);
+    font: var(--font-weight, 400) calc(var(--font-size) + 1px) var(--font); letter-spacing: var(--letter-spacing, 0);
+    background: none; color: var(--fg);
   }
   #url::placeholder { color: var(--muted); }
   #ghost { display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
@@ -129,31 +134,35 @@
        texte des lignes à l'aplomb du texte du champ ;
      - sinon : îlot flottant sous la barre, aligné sur le champ, 720 px au plus. */
   #list {
-    display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px); background: var(--bg);
+    display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px);
+    background: var(--newtab-bg, var(--bg)); color: var(--list-fg, var(--fg));
     /* Trop de lignes pour la fenêtre (favoris) : défile, sans barre visible. */
     max-height: calc(var(--win-h, 100000px) - var(--bar-h) - 24px); overflow-y: auto; scrollbar-width: none;
   }
   #list::-webkit-scrollbar { display: none; }
   html.list #list { display: block; }
-  html.blank #list { left: 0; right: 0; padding: 8px 16px 12px calc(var(--x, 92px) - 30px); }
+  html.blank #list { left: 0; right: 0; padding: 8px var(--xr, 16px) 12px calc(var(--x, 92px) - 30px); }
+  html.list.blank { background: var(--newtab-bg, var(--bg)); }
   html:not(.blank) #list {
-    top: calc(var(--bar-h) + 6px); left: var(--l, 8px); width: var(--w, 720px); padding: 6px;
-    border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
+    top: calc(var(--bar-h) + 6px); left: var(--l, 8px); width: var(--w, 720px); padding: 6px; background: var(--island-bg, var(--bg));
+    border: 1px solid var(--island-line, var(--bar-line, var(--line))); border-radius: var(--island-radius, 12px);
+    box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
   @media (prefers-color-scheme: dark) { html:not(.blank) #list { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
   /* Lignes sans fond : texte atténué, plein au survol ; ligne choisie : texte plein et fin trait
      d'accent vertical à gauche (même règle pour le menu ⋯). */
-  .s { position: relative; display: flex; align-items: center; height: 30px; padding-right: 10px; white-space: nowrap; opacity: .72; transition: opacity var(--ease); }
+  .s { position: relative; display: flex; align-items: center; height: 30px; padding-right: 10px; white-space: nowrap; opacity: var(--list-op, .72); transition: opacity var(--ease); }
   .s:hover, .s.sel { opacity: 1; }
   .s.sel::before, #menu button.sel::before {
-    content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--accent);
+    content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: var(--sel-w, 2px); border-radius: 1px;
+    background: var(--sel-mark, var(--accent));
   }
   html.private .s.sel::before, html.private #menu button.sel::before { background: var(--private, #8a869c); }
   .i { flex: none; width: 30px; display: grid; place-items: center; color: var(--muted); }
   .i svg { display: none; }
   .s.search .i1, .s.tab .i2 { display: block; }
   .a { flex: 0 1 auto; min-width: 0; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
-  .h { flex: 1 1 0; min-width: 0; margin-left: 12px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+  .h { flex: 1 1 0; min-width: 0; margin-left: 12px; overflow: hidden; text-overflow: ellipsis; color: var(--list-muted, var(--muted)); font-size: 12px; }
   .h:empty { display: none; }
   mark { background: none; color: inherit; font-weight: 500; }
 
@@ -163,15 +172,16 @@
        la barre ne fait que la hauteur de la barre tant que le menu n'est pas ouvert. */
     display: none; position: fixed; top: calc(var(--bar-h) + 6px); right: var(--mr, 8px); width: 280px;
     max-height: calc(var(--win-h, 100000px) - var(--bar-h) - 24px);
-    overflow-y: auto; scrollbar-width: none; padding: 6px; background: var(--bg); color: var(--fg); font-size: calc(var(--font-size) + 1px);
-    border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
+    overflow-y: auto; scrollbar-width: none; padding: 6px; background: var(--menu-bg, var(--bg)); color: var(--menu-fg, var(--fg));
+    font-size: calc(var(--font-size) + 1px); border: 1px solid var(--island-line, var(--bar-line, var(--line)));
+    border-radius: var(--menu-radius, 12px); box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
   @media (prefers-color-scheme: dark) { #menu { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
   html.menu #menu { display: block; }
   #menu::-webkit-scrollbar { display: none; } /* défile si la fenêtre est trop basse, sans barre */
   #menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
   #menu button {
-    position: relative; width: auto; height: 30px; opacity: .78; color: var(--fg); font: inherit; text-align: left;
+    position: relative; width: auto; height: 30px; opacity: var(--menu-op, .78); color: var(--menu-fg, var(--fg)); font: inherit; text-align: left;
   }
   #menu button:hover, #menu button.sel { opacity: 1; }
   .mi { display: flex !important; align-items: center; gap: 10px; width: 100% !important; padding: 0 10px; }
@@ -181,7 +191,7 @@
   .mi .ck { width: 12px; color: var(--accent); }
   .mrow { display: flex; align-items: center; height: 32px; padding: 0 4px 0 10px; gap: 2px; }
   .mrow .ml { flex: 1; }
-  .mrow button { padding: 0 9px; color: var(--fg); }
+  .mrow button { padding: 0 9px; color: var(--menu-fg, var(--fg)); }
   .mrow button.cur { color: var(--accent); opacity: 1; font-weight: 500; } /* thème actuel, sans fond */
   .mrow .pct { min-width: 54px; text-align: center !important; font-variant-numeric: tabular-nums; }
   /* Interrupteur, comme dans les réglages */
@@ -196,8 +206,8 @@
   /* Message discret (configuration rechargée, valeur invalide) : à droite, dans la barre. */
   #note {
     display: none; flex: 0 1 auto; min-width: 0; max-width: 45%; height: 22px; padding: 0 10px; border-radius: 11px;
-    align-items: center; gap: 6px; background: var(--on); color: var(--fg); font-size: 11px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: in 150ms ease;
+    align-items: center; gap: 6px; background: var(--note-bg, var(--on)); color: var(--note-fg, var(--fg)); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: in var(--dur, 150ms) ease;
   }
   #note span { overflow: hidden; text-overflow: ellipsis; }
   #note.err::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #ff9f0a; }
@@ -302,13 +312,24 @@
     if (getComputedStyle(pv).display === 'none') return tabs.getBoundingClientRect().left;
     return pv.getBoundingClientRect().left + (parseFloat(getComputedStyle(tabs).marginLeft) || 0);
   };
+  // Valeur d'une variable de config.txt (style()), ou le repli.
+  const cssVar = (name, fallback) => getComputedStyle(root).getPropertyValue(name).trim() || fallback;
   const place = () => {
     const x = fieldLeft(), l = Math.max(8, x);
+    const max = parseFloat(cssVar('--island-w', '720')) || 720; // island-width
     // Texte des lignes à l'aplomb du texte du champ : bord du champ + sa marge intérieure.
     const pad = parseFloat(getComputedStyle(url).paddingLeft) || 16;
-    list.style.setProperty('--x', x + pad + 'px');
+    if (cssVar('--marks-align', 'left') === 'center') {
+      // bookmarks-align = center : colonne de island-width au plus, centrée dans la page vide.
+      const w = Math.min(max, innerWidth - 32), side = (innerWidth - w) / 2;
+      list.style.setProperty('--x', side + 30 + 'px');
+      list.style.setProperty('--xr', side + 'px');
+    } else {
+      list.style.setProperty('--x', x + pad + 'px');
+      list.style.removeProperty('--xr');
+    }
     list.style.setProperty('--l', l + 'px');
-    list.style.setProperty('--w', Math.max(0, Math.min(720, innerWidth - l - 8)) + 'px');
+    list.style.setProperty('--w', Math.max(0, Math.min(max, innerWidth - l - 8)) + 'px');
   };
   window.addEventListener('resize', () => shown && place());
   const select = i => {
@@ -576,7 +597,11 @@
   // Toute la barre déplace la fenêtre, sauf les éléments interactifs ; double-clic = zoom.
   document.addEventListener('mousedown', e => {
     if (e.button !== 0 || !empty(e)) return;
-    send(e.detail === 2 ? 'zoom' : 'drag');
+    // bar-double-click : zoom (comme une barre de titre), new-tab ou none.
+    const dbl = e.detail === 2 ? cssVar('--bar-double-click', 'zoom') : '';
+    if (dbl === 'zoom') send('zoom');
+    else if (dbl === 'new-tab') newTab();
+    else send('drag');
   });
   // Sous la barre, hors des suggestions et du menu (marges de l'îlot) : un clic ferme la saisie
   // et le menu. Dans la barre, tout clic hors du menu et de son bouton le ferme aussi.
@@ -587,7 +612,9 @@
   // Clic molette dans le vide de la barre : nouvel onglet (comme ⌘T). Sur un onglet, il le
   // ferme (handler des onglets). mousedown bloqué : pas de défilement automatique.
   document.addEventListener('mousedown', e => { if (e.button === 1 && empty(e)) e.preventDefault(); });
-  document.addEventListener('auxclick', e => { if (e.button === 1 && empty(e)) newTab(); });
+  document.addEventListener('auxclick', e => {
+    if (e.button === 1 && empty(e) && cssVar('--bar-middle-click', 'new-tab') === 'new-tab') newTab();
+  });
 
   // Raccourcis (keybind de config.txt) : gérés par le menu natif côté Rust.
 

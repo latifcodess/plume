@@ -13,12 +13,133 @@ use crate::{
     config::{self, Config, ThemePref},
     local_page,
     settings,
+    style::{self, Kind},
     window::Tab,
 };
 
 /// CSS d'apparence (config) et texte du nouvel onglet, lus par le gestionnaire plume:// (qui
 /// peut tourner sur un autre fil, d'où le verrou).
 pub(crate) static PAGES: RwLock<(String, String)> = RwLock::new((String::new(), String::new()));
+
+/// Contenu du fichier ui-css (déjà nettoyé), ajouté après le style de Plume.
+static UI_CSS: RwLock<String> = RwLock::new(String::new());
+
+/// Taille maximale du fichier ui-css.
+const UI_CSS_MAX: u64 = 512 * 1024;
+
+/// Fichier d'un thème : dossier themes/ à côté de config.txt, « nom » ou « nom.txt ».
+fn theme_files(name: &str) -> Vec<PathBuf> {
+    config_dir().map(|d| d.join("themes")).map_or(Vec::new(), |d| vec![d.join(name), d.join(format!("{name}.txt"))])
+}
+
+/// Contenu d'un thème : fichier du dossier themes/, sinon thème intégré.
+pub(crate) fn theme_text(name: &str) -> Option<String> {
+    theme_files(name).iter().find_map(|p| std::fs::read_to_string(p).ok()).or_else(|| config::builtin_theme(name))
+}
+
+/// Lit config.txt avec les thèmes du dossier themes/.
+pub(crate) fn parse_config(text: &str, prev: &Config) -> (Config, Vec<String>) {
+    Config::parse_with(text, prev, &theme_text)
+}
+
+/// Chemin du fichier ui-css : « ~/ » = dossier personnel, relatif = dossier de config.txt.
+fn ui_css_path(c: &Config) -> Option<PathBuf> {
+    let v = c.ui_css.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let p = match v.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir()?.join(rest),
+        None => PathBuf::from(v),
+    };
+    if p.is_absolute() { Some(p) } else { config_dir().map(|d| d.join(p)) }
+}
+
+/// Charge le fichier ui-css de la config ; `Some(avertissement)` s'il est illisible.
+pub(crate) fn load_ui_css(c: &Config) -> Option<String> {
+    let (css, warning) = match ui_css_path(c) {
+        None => (String::new(), None),
+        Some(p) => match std::fs::metadata(&p) {
+            Ok(m) if m.len() > UI_CSS_MAX => (String::new(), Some(format!("ui-css : {} dépasse 512 Ko, ignoré", p.display()))),
+            _ => match std::fs::read_to_string(&p) {
+                // Glissé dans une balise <style> des pages internes : « </ » n'en sort pas.
+                Ok(css) => (css.replace("</", "<\\/"), None),
+                Err(e) => (String::new(), Some(format!("ui-css : {} illisible ({e})", p.display()))),
+            },
+        },
+    };
+    *UI_CSS.write().unwrap_or_else(|e| e.into_inner()) = css;
+    warning
+}
+
+/// Fichiers dont la modification recharge la configuration : thèmes utilisés et ui-css.
+pub(crate) fn watched_files(c: &Config) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    if !c.themes.is_empty() {
+        let (light, dark) = config::theme_names(&c.themes);
+        files.extend(theme_files(light));
+        if dark != light {
+            files.extend(theme_files(dark));
+        }
+    }
+    files.extend(ui_css_path(c));
+    files.into_iter().map(|p| { let t = mtime(&p); (p, t) }).collect()
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Taille et position de la fenêtre (remember-window) : data_dir/window.txt, « x y largeur hauteur ».
+pub(crate) fn read_geometry() -> Option<(f64, f64, f64, f64)> {
+    let text = std::fs::read_to_string(data_dir()?.join("window.txt")).ok()?;
+    let v: Vec<f64> = text.split_whitespace().filter_map(|x| x.parse().ok()).filter(|x: &f64| x.is_finite()).collect();
+    match v[..] {
+        [x, y, w, h] if w >= 300.0 && h >= 200.0 => Some((x, y, w, h)),
+        _ => None,
+    }
+}
+
+pub(crate) fn write_geometry((x, y, w, h): (f64, f64, f64, f64)) {
+    if let Some(dir) = data_dir() {
+        let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("window.txt"), format!("{x} {y} {w} {h}\n")));
+    }
+}
+
+/// Zoom mémorisé par site (remember-zoom) : data_dir/zoom.txt, « domaine zoom » par ligne.
+pub(crate) struct SiteZoom {
+    path: Option<PathBuf>,
+    zooms: std::collections::BTreeMap<String, f64>,
+}
+
+impl SiteZoom {
+    pub(crate) fn load() -> SiteZoom {
+        let path = data_dir().map(|d| d.join("zoom.txt"));
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let zooms = text
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter_map(|(h, z)| Some((h.to_owned(), z.trim().parse::<f64>().ok().filter(|z| (0.3..=3.0).contains(z))?)))
+            .collect();
+        SiteZoom { path, zooms }
+    }
+
+    pub(crate) fn get(&self, host: &str) -> Option<f64> {
+        self.zooms.get(host).copied()
+    }
+
+    /// Mémorise le zoom d'un site (`default` = oublié) et réécrit le fichier.
+    pub(crate) fn set(&mut self, host: &str, zoom: f64, default: f64) {
+        if (zoom - default).abs() < 1e-6 {
+            self.zooms.remove(host);
+        } else {
+            self.zooms.insert(host.to_owned(), zoom);
+        }
+        let Some(path) = &self.path else { return };
+        let text: String = self.zooms.iter().map(|(h, z)| format!("{h} {z}\n")).collect();
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, text));
+    }
+}
 
 /// Fond de fenêtre, identique à `--bg` dans bar.html (ou à la couleur de la config) : pas de
 /// flash blanc.
@@ -58,6 +179,12 @@ pub(crate) fn appearance_css(c: &Config) -> String {
     if !c.font_family.is_empty() {
         let _ = write!(css, ";--font:{}, -apple-system, BlinkMacSystemFont, system-ui, sans-serif", c.font_family);
     }
+    // Clés de style réglées (valeurs déjà validées) ; les autres gardent le repli du HTML.
+    for sk in style::STYLE.iter().filter(|s| !s.var.is_empty() && s.kind != Kind::Color) {
+        if let Some(v) = c.style(sk.key) {
+            let _ = write!(css, ";--{}:{v}", sk.var);
+        }
+    }
     css.push('}');
     let vars = |p: &config::Palette| {
         let mut v = String::new();
@@ -65,6 +192,9 @@ pub(crate) fn appearance_css(c: &Config) -> String {
             if let Some(color) = color {
                 let _ = write!(v, "--{name}:{};", color.css());
             }
+        }
+        for (name, color) in &p.fine {
+            let _ = write!(v, "--{name}:{};", color.css());
         }
         v
     };
@@ -84,6 +214,18 @@ pub(crate) fn appearance_css(c: &Config) -> String {
         if !shown {
             let _ = write!(css, "#{id}{{display:none}}");
         }
+    }
+    // Clés on/off réglées à false : leur règle.
+    for sk in style::STYLE {
+        if let (Kind::Off(rule), Some("false")) = (sk.kind, c.style(sk.key)) {
+            css.push_str(rule);
+        }
+    }
+    // ui-css en dernier : il l'emporte sur tout le reste.
+    let ui = UI_CSS.read().unwrap_or_else(|e| e.into_inner());
+    if !ui.is_empty() {
+        css.push('\n');
+        css.push_str(&ui);
     }
     css
 }
@@ -188,10 +330,12 @@ impl App {
         self.reload_bookmarks();
         let (text, mtime) = read_config(self.config_path.as_deref());
         self.config_mtime = mtime;
-        let (cfg, warnings) = Config::parse(&text, &self.cfg);
+        let (cfg, mut warnings) = parse_config(&text, &self.cfg);
+        warnings.extend(load_ui_css(&cfg));
         for w in &warnings {
             eprintln!("plume: config.txt, {w}");
         }
+        self.watched = watched_files(&cfg);
         self.apply_config(cfg);
         let Some(win) = self.target(None).map(|i| &self.wins[i]) else { return };
         match warnings_notice(&warnings) {
@@ -204,6 +348,7 @@ impl App {
     /// config.txt modifié depuis la dernière lecture (fenêtre revenue au premier plan).
     pub(crate) fn config_changed(&self) -> bool {
         read_config(self.config_path.as_deref()).1 != self.config_mtime
+            || self.watched.iter().any(|(p, t)| mtime(p) != *t)
     }
 
     /// Applique une nouvelle configuration, sans redémarrer.
@@ -212,6 +357,8 @@ impl App {
         let c = &self.cfg;
         self.shared.bar_h.set(c.bar_height);
         self.shared.theme.set(c.theme);
+        self.shared.prefs.set(crate::window::TabPrefs::of(c));
+        *self.shared.user_agent.borrow_mut() = c.user_agent.clone();
         let css = appearance_css(c);
         let pages_changed = set_pages(c);
         for w in &self.wins {
@@ -244,7 +391,7 @@ impl App {
         if c.keybinds != old.keybinds {
             self.menus.apply_keybinds(c);
         }
-        if c.show_bookmarks != old.show_bookmarks {
+        if c.show_bookmarks != old.show_bookmarks || c.suggest_domain != old.suggest_domain {
             self.push_bookmarks();
         }
         self.send_settings();
@@ -299,7 +446,14 @@ impl App {
             Setting::Search(name) => self.write_config("search", &name), // prochaine recherche
             Setting::Adblock(on) => self.write_config("adblock", bool_str(on)),
             Setting::History(on) => self.write_config("history", bool_str(on)),
-            Setting::Theme(name) => self.write_config("theme", &name),
+            // Avec un thème de couleurs choisi (theme = nom), l'apparence va dans appearance.
+            Setting::Theme(name) => {
+                // Une ligne appearance existante l'emporterait aussi sur theme : c'est elle qu'on change.
+                let (text, _) = read_config(self.config_path.as_deref());
+                let has_appearance = text.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "appearance"));
+                let key = if self.cfg.themes.is_empty() && !has_appearance { "theme" } else { "appearance" };
+                self.write_config(key, &name)
+            }
             Setting::UnloadAfter(min) => self.write_config("unload-after", &min.to_string()), // prochaine vérification
             Setting::Unallow(domain) => {
                 self.shared.blocker.unallow(&domain); // prochain chargement
