@@ -29,13 +29,13 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 | Clé | Valeurs | Défaut |
 |---|---|---|
 | `theme` | `system`, `light`, `dark` | `system` |
-| `background`, `foreground`, `accent` | couleur `#rrggbb` (ou `#rgb`) pour les deux thèmes ; vide = intégrée | vide |
+| `background`, `foreground`, `accent` | couleur `#rrggbb` (ou `#rgb`) pour les deux thèmes ; vide = intégrée (accent : couleur du texte, atténuée, sans teinte) | vide |
 | `light-background`, `light-foreground`, `light-accent` | couleur en thème clair (remplace la précédente) | vide |
 | `dark-background`, `dark-foreground`, `dark-accent` | couleur en thème sombre | vide |
 | `font-family` | police de la barre et des pages de Plume ; vide = système | vide |
 | `font-size` | taille du texte des onglets, en px (9 à 20) | `12` |
 | `bar-height` | hauteur de la barre, en px (32 à 64) | `40` |
-| `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) | `220` |
+| `tab-max-width` | largeur maximale d'un onglet, en px (80 à 600) ; `0` = pas de limite | `0` |
 | `tab-align` | `left`, `center` | `left` |
 | `tab-gap` | espace entre les onglets, en px (0 à 24) | `6` |
 | `bar-padding` | marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48) | `12` |
@@ -62,7 +62,7 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 |---|---|---|
 | `history` | `true`, `false` (rien n'est enregistré) | `true` |
 | `adblock` | `true`, `false` (macOS) | `true` |
-| `private-accent` | teinte de la barre des fenêtres privées, `#rrggbb` | `#8e5cf7` |
+| `private-accent` | teinte de la barre des fenêtres privées, `#rrggbb` | `#8a869c` |
 | `private-shortcut-enabled` | `true`, `false` : raccourci de `new_private_window` | `true` |
 | `unload-after` | minutes avant de décharger un onglet inactif ; `0` = jamais | `5` |
 

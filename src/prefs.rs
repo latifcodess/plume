@@ -44,10 +44,11 @@ pub(crate) fn effective_theme(window: &Window, pref: ThemePref) -> Theme {
 /// thème. Valeurs déjà validées (couleurs hex, police sans caractère spécial).
 pub(crate) fn appearance_css(c: &Config) -> String {
     let mut css = format!(
-        ":root{{--bar-h:{}px;--font-size:{}px;--tab-max:{}px;--tab-justify:{};--tab-gap:{}px;--bar-pad:{}px;--addr-pad:{}px",
+        ":root{{--bar-h:{}px;--font-size:{}px;--tab-max:{};--tab-justify:{};--tab-gap:{}px;--bar-pad:{}px;--addr-pad:{}px",
         c.bar_height,
         c.font_size,
-        c.tab_max_width,
+        // 0 = pas de limite.
+        if c.tab_max_width > 0.0 { format!("{}px", c.tab_max_width) } else { "none".into() },
         if c.tab_center { "center" } else { "flex-start" },
         c.tab_gap,
         c.bar_padding,

@@ -196,8 +196,9 @@ pub const ENGINES: &[(&str, &str, &str)] = &[
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q={q}"),
 ];
 
-/// Violet des fenêtres privées : lisible en clair comme en sombre.
-const PRIVATE_ACCENT: Rgb = Rgb(0x8e, 0x5c, 0xf7);
+/// Teinte des fenêtres privées : gris à peine violacé, très discret (l'icône privée suffit
+/// à distinguer la fenêtre).
+const PRIVATE_ACCENT: Rgb = Rgb(0x8a, 0x86, 0x9c);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -248,7 +249,7 @@ impl Default for Config {
             font_family: String::new(),
             font_size: 12.0,
             bar_height: 40.0,
-            tab_max_width: 220.0,
+            tab_max_width: 0.0,
             tab_center: false,
             tab_gap: 6.0,
             bar_padding: 12.0,
@@ -284,17 +285,17 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Apparence", "theme", "system", "Thème : system (suit le système), light ou dark."),
     ("Apparence", "background", "", "Couleur de fond (#rrggbb) des deux thèmes ; vide = intégrée."),
     ("Apparence", "foreground", "", "Couleur du texte des deux thèmes ; vide = intégrée."),
-    ("Apparence", "accent", "", "Couleur d'accent (chargement, focus) des deux thèmes ; vide = intégrée."),
+    ("Apparence", "accent", "", "Couleur d'accent (trait de l'onglet actif, ligne choisie) des deux thèmes ; vide = couleur du texte, atténuée."),
     ("Apparence", "light-background", "", "Fond en thème clair (remplace background) ; vide = #f0f0f2."),
     ("Apparence", "light-foreground", "", "Texte en thème clair ; vide = #1d1d1f."),
-    ("Apparence", "light-accent", "", "Accent en thème clair ; vide = #0a84ff."),
+    ("Apparence", "light-accent", "", "Accent en thème clair ; vide = couleur du texte, atténuée."),
     ("Apparence", "dark-background", "", "Fond en thème sombre ; vide = #1e1e20."),
     ("Apparence", "dark-foreground", "", "Texte en thème sombre ; vide = #ececee."),
-    ("Apparence", "dark-accent", "", "Accent en thème sombre ; vide = #0a84ff."),
+    ("Apparence", "dark-accent", "", "Accent en thème sombre ; vide = couleur du texte, atténuée."),
     ("Apparence", "font-family", "", "Police de la barre et des pages de Plume ; vide = celle du système."),
     ("Apparence", "font-size", "12", "Taille du texte des onglets, en px (9 à 20)."),
     ("Apparence", "bar-height", "40", "Hauteur de la barre, en px (32 à 64)."),
-    ("Apparence", "tab-max-width", "220", "Largeur maximale d'un onglet, en px (80 à 600)."),
+    ("Apparence", "tab-max-width", "0", "Largeur maximale d'un onglet, en px (80 à 600) ; 0 = pas de limite."),
     ("Apparence", "tab-align", "left", "Onglets alignés à gauche (left) ou centrés (center)."),
     ("Apparence", "tab-gap", "6", "Espace entre les onglets, en px (0 à 24)."),
     ("Apparence", "bar-padding", "12", "Marge gauche et droite des onglets et du champ d'adresse, en px (0 à 48)."),
@@ -311,7 +312,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Navigation", "homepage", "plume://newtab", "Page des nouveaux onglets et fenêtres : plume://newtab ou une URL."),
     ("Confidentialité", "history", "true", "Enregistrer l'historique (true ou false)."),
     ("Confidentialité", "adblock", "true", "Bloqueur de pubs et de traqueurs, macOS (true ou false)."),
-    ("Confidentialité", "private-accent", "#8e5cf7", "Teinte de la barre des fenêtres privées (#rrggbb)."),
+    ("Confidentialité", "private-accent", "#8a869c", "Teinte de la barre des fenêtres privées (#rrggbb)."),
     ("Confidentialité", "private-shortcut-enabled", "true", "Raccourci de new_private_window actif (true ou false)."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
 ];
@@ -396,7 +397,10 @@ impl Config {
             }
             "font-size" => self.font_size = parse_num(v, 9.0, 20.0)?,
             "bar-height" => self.bar_height = parse_num(v, 32.0, 64.0)?.round(),
-            "tab-max-width" => self.tab_max_width = parse_num(v, 80.0, 600.0)?,
+            "tab-max-width" => {
+                let n = parse_num(v, 0.0, 600.0)?;
+                self.tab_max_width = if n == 0.0 || n >= 80.0 { n } else { return Err("0 ou nombre entre 80 et 600 attendu".into()) };
+            }
             "tab-align" => {
                 self.tab_center = match v.to_ascii_lowercase().as_str() {
                     "left" => false,
@@ -705,6 +709,17 @@ mod tests {
         assert_eq!(c.dark.background, Some(Rgb(0xaa, 0xbb, 0xcc)));
         assert_eq!(c.light.accent, None);
         assert!(Config::parse("font-family = a;}body{x", &Config::default()).1.len() == 1);
+    }
+
+    #[test]
+    fn tab_max_width_optional() {
+        let d = Config::default();
+        assert_eq!(d.tab_max_width, 0.0);
+        let (c, w) = Config::parse("tab-max-width = 300", &d);
+        assert_eq!((c.tab_max_width, w.len()), (300.0, 0));
+        let (c, w) = Config::parse("tab-max-width = 50", &c);
+        assert_eq!((c.tab_max_width, w.len()), (300.0, 1)); // invalide : valeur précédente
+        assert_eq!(Config::parse("tab-max-width = 0", &c).0.tab_max_width, 0.0);
     }
 
     #[test]

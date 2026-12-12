@@ -626,7 +626,7 @@ font-family = Inter
 show-new-tab-button = false
 tab-align = center", &Config::default());
         let css = appearance_css(&c);
-        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:220px;--tab-justify:center;--tab-gap:6px;--bar-pad:12px;--addr-pad:16px;--private:#8e5cf7;--font:Inter, "), "{css}");
+        assert!(css.starts_with(":root{--bar-h:40px;--font-size:12px;--tab-max:none;--tab-justify:center;--tab-gap:6px;--bar-pad:12px;--addr-pad:16px;--private:#8a869c;--font:Inter, "), "{css}");
         assert!(css.contains("@media (prefers-color-scheme: dark){:root{--bg:#000000;}}"), "{css}");
         assert!(!css.contains("light"), "{css}");
         assert!(css.ends_with("#new{display:none}"));

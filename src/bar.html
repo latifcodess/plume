@@ -6,10 +6,11 @@
     /* --bg doit rester identique à bg_color() dans prefs.rs */
     --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
     --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
-    --field: #fff; --accent: #0a84ff;
+    --field: #fff; /* Accent par défaut : neutre, la couleur du texte un peu atténuée (suit --fg). */
+    --accent: color-mix(in srgb, var(--fg) 72%, transparent);
     --ease: 150ms ease;
     /* Réglables par config.txt (style() remplace #user) */
-    --bar-h: 40px; --font-size: 12px; --tab-max: 220px; --tab-justify: flex-start;
+    --bar-h: 40px; --font-size: 12px; --tab-max: none; --tab-justify: flex-start;
     --tab-gap: 6px; --bar-pad: 12px; --addr-pad: 16px;
     --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   }
@@ -38,10 +39,10 @@
 
   /* Fenêtre privée : barre teintée (private-accent) et petite icône à gauche des onglets. */
   html.private body {
-    background: color-mix(in srgb, var(--private, #8e5cf7) 13%, var(--bg));
-    border-bottom-color: color-mix(in srgb, var(--private, #8e5cf7) 30%, transparent);
+    background: color-mix(in srgb, var(--private, #8a869c) 13%, var(--bg));
+    border-bottom-color: color-mix(in srgb, var(--private, #8a869c) 30%, transparent);
   }
-  #pv { display: none; flex: none; width: 22px; height: 26px; place-items: center; color: var(--private, #8e5cf7); }
+  #pv { display: none; flex: none; width: 22px; height: 26px; place-items: center; color: var(--private, #8a869c); }
   html.private #pv { display: grid; }
   html.private.edit #pv { display: none; }
   html.mac body.fs { padding-left: 10px; } /* plein écran : pas de feux tricolores */
@@ -51,14 +52,15 @@
   /* Onglets et champ éloignés des boutons (bar-padding), espacés entre eux (tab-gap). */
   #tabs { display: flex; gap: var(--tab-gap); margin: 0 var(--bar-pad); flex: 1; min-width: 0; height: 100%; align-items: center; justify-content: var(--tab-justify); }
   .t {
-    position: relative; flex: 1 1 0; min-width: 0; max-width: var(--tab-max); height: 28px;
+    /* Largeur du titre, plafonnée par fitTabs() à la part équitable de la place (et tab-max-width). */
+    position: relative; flex: 0 0 auto; min-width: 0; max-width: var(--tab-max); height: 28px;
     display: flex; align-items: center; padding: 0 24px;
   }
   .t.on::after {
     content: ""; position: absolute; left: 50%; bottom: 1px; width: 18px; height: 2px; margin-left: -9px;
     border-radius: 1px; background: var(--accent);
   }
-  html.private .t.on::after { background: var(--private, #8e5cf7); }
+  html.private .t.on::after { background: var(--private, #8a869c); }
   .l {
     flex: 1; min-width: 0; text-align: center; opacity: .55;
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: opacity var(--ease);
@@ -84,12 +86,13 @@
 
   /* Chargement : petit anneau à gauche du titre, uniquement sur l'onglet concerné */
   .t.load::before {
-    content: ""; position: absolute; left: 9px; top: 9px; width: 10px; height: 10px; border-radius: 50%;
-    border: 1.5px solid var(--line); border-top-color: var(--accent);
+    /* 8 px, finit à 18 px : 6 px avant le titre (marge de 24 px). Couleur du texte atténué. */
+    content: ""; position: absolute; left: 10px; top: 10px; width: 8px; height: 8px; border-radius: 50%;
+    border: 1px solid var(--line); border-top-color: var(--muted);
     animation: spin .8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(1turn); } }
-  @media (prefers-reduced-motion: reduce) { .t.load::before { animation: none; border-color: var(--accent); } }
+  @media (prefers-reduced-motion: reduce) { .t.load::before { animation: none; border-color: var(--muted); } }
 
   button {
     flex: none; width: 26px; height: 26px; border: 0; border-radius: 7px; display: grid; place-items: center;
@@ -145,7 +148,7 @@
   .s.sel::before, #menu button.sel::before {
     content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--accent);
   }
-  html.private .s.sel::before, html.private #menu button.sel::before { background: var(--private, #8e5cf7); }
+  html.private .s.sel::before, html.private #menu button.sel::before { background: var(--private, #8a869c); }
   .i { flex: none; width: 30px; display: grid; place-items: center; color: var(--muted); }
   .i svg { display: none; }
   .s.search .i1, .s.tab .i2 { display: block; }
@@ -223,7 +226,7 @@
   const barHeight = () => { BAR = parseFloat(getComputedStyle(root).getPropertyValue('--bar-h')) || 40; };
 
   // style(css) : apparence de config.txt (variables, couleurs par thème), appelé par Rust.
-  window.style = css => { $('user').textContent = css; barHeight(); if (shown) place(); sync(); };
+  window.style = css => { $('user').textContent = css; barHeight(); if (shown) place(); sync(); fitTabs(); };
   // winHeight(px) : hauteur de la fenêtre (Rust, à chaque redimensionnement).
   window.winHeight = h => { root.style.setProperty('--win-h', h + 'px'); sync(); };
 
@@ -289,11 +292,19 @@
   const closeList = () => { rows = []; rowsFor = null; showList(false); };
   // Onglet vide : texte des lignes à l'aplomb du texte du champ. Îlot : aligné sur le champ,
   // 720 px au plus, avec une marge sur les petites fenêtres.
+  // Bord gauche du champ, même masqué (favoris de la page vide hors saisie) : il prend la place
+  // de l'icône privée (si elle est affichée) et des onglets, avec la même marge.
+  const fieldLeft = () => {
+    if (root.classList.contains('edit')) return $('field').getBoundingClientRect().left;
+    const pv = $('pv');
+    if (getComputedStyle(pv).display === 'none') return tabs.getBoundingClientRect().left;
+    return pv.getBoundingClientRect().left + (parseFloat(getComputedStyle(tabs).marginLeft) || 0);
+  };
   const place = () => {
-    const f = $('field').getBoundingClientRect(), l = Math.max(8, f.left);
+    const x = fieldLeft(), l = Math.max(8, x);
     // Texte des lignes à l'aplomb du texte du champ : bord du champ + sa marge intérieure.
     const pad = parseFloat(getComputedStyle(url).paddingLeft) || 16;
-    list.style.setProperty('--x', f.left + pad + 'px');
+    list.style.setProperty('--x', x + pad + 'px');
     list.style.setProperty('--l', l + 'px');
     list.style.setProperty('--w', Math.max(0, Math.min(720, innerWidth - l - 8)) + 'px');
   };
@@ -341,7 +352,7 @@
   };
 
   // Lignes de la liste : [genre, texte principal, info, cible]. Texte brut uniquement.
-  const fill = (items, text) => {
+  const fill = (items, text, pick = true) => {
     rows = items; rowsFor = text;
     list.textContent = '';
     for (const [kind, main, detail] of items) {
@@ -354,7 +365,7 @@
       highlight(r.querySelector('.h'), info(kind, detail), typed);
       list.append(r);
     }
-    select(0);
+    select(pick ? 0 : -1); // hors saisie : aucune ligne choisie d'avance
     place();
     showList(items.length > 0);
   };
@@ -368,15 +379,21 @@
   // Favoris (bookmarks(favoris, affichés), envoyés par Rust) : sur la page vide, champ vide,
   // ils prennent la place des suggestions, dans le même style.
   let marks = [], showMarks = true;
+  // Page vide : favoris affichés en permanence, en saisie (champ vide) comme hors saisie.
+  const editing = () => root.classList.contains('edit');
+  const idle = () => {
+    if (showMarks && marks.length && root.classList.contains('blank'))
+      fill(marks.map(([name, h, u]) => ['mark', name, h, u]), editing() ? url.value : '', editing());
+    else closeList(); // sur un site, champ vide ou hors saisie : aucune liste
+  };
   window.bookmarks = (items, show) => {
     marks = items; showMarks = show;
-    if (root.classList.contains('edit') && !url.value.trim()) query();
+    if (!editing() || !url.value.trim()) idle();
   };
   const query = () => {
     if (url.value.trim()) { send('q:' + url.value); return; }
     rest = ''; ghost();
-    if (showMarks && marks.length && root.classList.contains('blank')) fill(marks.map(([name, h, u]) => ['mark', name, h, u]), url.value);
-    else closeList(); // sur un site, champ vide : aucune liste
+    idle();
   };
   // Ouvre la ligne i : onglet existant, sinon l'adresse dans l'onglet actif ou (⌘clic, clic
   // molette) dans un nouvel onglet.
@@ -386,7 +403,7 @@
     url.blur();
   };
 
-  url.addEventListener('blur', () => { root.classList.remove('edit'); rest = ''; dismissed = false; ghost(); closeList(); });
+  url.addEventListener('blur', () => { root.classList.remove('edit'); rest = ''; dismissed = false; ghost(); idle(); });
   url.addEventListener('compositionstart', () => { composing = true; ghost(); });
   url.addEventListener('compositionend', () => { composing = false; ghost(); });
   url.addEventListener('input', e => {
@@ -581,7 +598,7 @@
     const wasBlank = root.classList.contains('blank');
     root.classList.toggle('blank', blank);
     // Nouvel onglet ouvert pendant la saisie (champ vide) : favoris affichés, ou retirés.
-    if (wasBlank !== blank && root.classList.contains('edit') && !url.value.trim()) query();
+    if (wasBlank !== blank && (!editing() || !url.value.trim())) idle();
     root.classList.toggle('single', list.length < 2);
     while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));
     while (tabs.children.length > list.length) tabs.lastChild.remove();
@@ -594,7 +611,27 @@
       t.firstChild.textContent = label; // textContent : jamais de HTML venant des pages
       t.title = label;
     });
+    fitTabs();
   };
+  // Largeur des onglets : chacun prend celle de son titre, sans dépasser sa part équitable de
+  // la place (les plus courts gardent la leur, les autres se partagent le reste) ni
+  // tab-max-width. Titre tronqué (…) seulement si nécessaire.
+  const TAB_PAD = 48; // marges de .t (24 px de chaque côté)
+  const fitTabs = () => {
+    const ts = [...tabs.children], avail = tabs.clientWidth;
+    if (!ts.length || !avail) return; // mode saisie : onglets masqués
+    const gap = parseFloat(getComputedStyle(tabs).columnGap) || 0;
+    const max = parseFloat(getComputedStyle(root).getPropertyValue('--tab-max')) || Infinity;
+    const natural = ts.map(t => Math.ceil(t.firstChild.scrollWidth) + TAB_PAD + 1);
+    let room = avail - gap * (ts.length - 1), left = ts.length, cap = Infinity;
+    for (const w of [...natural].sort((a, b) => a - b)) {
+      if (w > room / left) { cap = room / left; break; }
+      room -= w; left--;
+    }
+    cap = Math.min(cap, max);
+    for (const t of ts) t.style.maxWidth = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) + 'px' : '';
+  };
+  new ResizeObserver(fitTabs).observe(tabs);
 
   send('ready'); // Rust répond par style() puis render()
 </script></body></html>
