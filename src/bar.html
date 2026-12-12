@@ -93,11 +93,12 @@
 
   button {
     flex: none; width: 26px; height: 26px; border: 0; border-radius: 7px; display: grid; place-items: center;
-    background: none; color: var(--muted); opacity: .7; transition: background var(--ease), opacity var(--ease);
+    background: none; color: var(--muted); opacity: .7; transition: opacity var(--ease), color var(--ease);
   }
-  button:hover { background: var(--hover); opacity: 1; }
+  /* Jamais de fond : au survol, seule l'icône s'éclaircit. */
+  button:hover { color: var(--fg); opacity: 1; }
   /* Précédent / suivant impossibles : grisés, sans survol (un bouton désactivé ne reçoit pas de clic). */
-  button:disabled { opacity: .25; background: none; }
+  button:disabled { opacity: .25; color: var(--muted); }
   svg { stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; fill: none; }
 
   /* Mode saisie : le champ remplace les onglets. La complétion en ligne est dessinée derrière
@@ -116,7 +117,7 @@
   #typed { color: transparent; }
   #rest { color: var(--muted); }
   html.edit #tabs, html.edit #new, html.edit #gear, html.edit #more, html.edit #note { display: none; }
-  #more.on { background: var(--on); opacity: 1; }
+  #more.on { color: var(--fg); opacity: 1; }
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
 
@@ -132,8 +133,14 @@
     border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
   @media (prefers-color-scheme: dark) { html:not(.blank) #list { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
-  .s { display: flex; align-items: center; height: 30px; padding-right: 10px; border-radius: 6px; white-space: nowrap; }
-  .s.sel { background: var(--hover); }
+  /* Lignes sans fond : texte atténué, plein au survol ; ligne choisie : texte plein et fin trait
+     d'accent vertical à gauche (même règle pour le menu ⋯). */
+  .s { position: relative; display: flex; align-items: center; height: 30px; padding-right: 10px; white-space: nowrap; opacity: .72; transition: opacity var(--ease); }
+  .s:hover, .s.sel { opacity: 1; }
+  .s.sel::before, #menu button.sel::before {
+    content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--accent);
+  }
+  html.private .s.sel::before, html.private #menu button.sel::before { background: var(--private, #8e5cf7); }
   .i { flex: none; width: 30px; display: grid; place-items: center; color: var(--muted); }
   .i svg { display: none; }
   .s.search .i1, .s.tab .i2 { display: block; }
@@ -156,10 +163,9 @@
   #menu::-webkit-scrollbar { display: none; } /* défile si la fenêtre est trop basse, sans barre */
   #menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
   #menu button {
-    width: auto; height: 30px; opacity: 1; color: var(--fg); font: inherit; border-radius: 6px; text-align: left;
+    position: relative; width: auto; height: 30px; opacity: .78; color: var(--fg); font: inherit; text-align: left;
   }
-  #menu button:hover { background: none; }
-  #menu button.sel { background: var(--hover); }
+  #menu button:hover, #menu button.sel { opacity: 1; }
   .mi { display: flex !important; align-items: center; gap: 10px; width: 100% !important; padding: 0 10px; }
   .mi .ml { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mi .mk { color: var(--muted); font-size: calc(var(--font-size)); }
@@ -168,14 +174,14 @@
   .mrow { display: flex; align-items: center; height: 32px; padding: 0 4px 0 10px; gap: 2px; }
   .mrow .ml { flex: 1; }
   .mrow button { padding: 0 9px; color: var(--fg); }
-  .mrow button.cur { background: var(--on); }
+  .mrow button.cur { color: var(--accent); opacity: 1; font-weight: 500; } /* thème actuel, sans fond */
   .mrow .pct { min-width: 54px; text-align: center !important; font-variant-numeric: tabular-nums; }
   /* Interrupteur, comme dans les réglages */
   .sw { flex: none; position: relative; width: 26px; height: 16px; border-radius: 8px; background: var(--on); box-shadow: inset 0 0 0 1px var(--line); }
   .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform var(--ease); }
   .sw.on { background: var(--accent); }
   .sw.on::after { transform: translateX(10px); }
-  .mi:disabled { opacity: .4; }
+  #menu .mi:disabled { opacity: .4; }
 
   /* Message discret (configuration rechargée, valeur invalide) : à droite, dans la barre. */
   #note {
