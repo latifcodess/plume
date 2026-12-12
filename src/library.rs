@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::{App, bar::{bookmark_rows, is_search_url, js_str}, local_page};
+use crate::{App, bar::{bookmark_rows, is_search_url, js_str}, history_page, local_page};
 
 /// Délai d'écriture groupée de l'historique après une visite.
 pub(crate) const HISTORY_FLUSH: Duration = Duration::from_secs(30);
@@ -18,6 +18,33 @@ pub(crate) fn records(url: &str, search: &str) -> bool {
 }
 
 impl App {
+    /// Envoie la liste des pages aux onglets qui affichent plume://history.
+    pub(crate) fn send_history(&self) {
+        let recent = self.history.recent();
+        for w in &self.wins {
+            let js = history_page::state_js(&recent, w.private.is_some());
+            for view in w.tabs.iter().filter(|t| local_page(&t.url) == Some("history")).filter_map(|t| t.view.as_ref()) {
+                let _ = view.evaluate_script(&js);
+            }
+        }
+    }
+
+    /// Message de plume://history : liste demandée, ou suppression appliquée tout de suite (en
+    /// mémoire et dans history.txt ; les suggestions ne proposent plus ces pages).
+    pub(crate) fn history_page(&mut self, t: usize, cmd: history_page::Command) {
+        if cmd != history_page::Command::Get {
+            let n = self.history.remove_where(|e| history_page::matches(&cmd, e));
+            let text = match n {
+                0 => "Rien à supprimer".to_owned(),
+                1 => "1 page supprimée de l'historique".to_owned(),
+                n => format!("{n} pages supprimées de l'historique"),
+            };
+            self.wins[t].notice(&text, false);
+            self.send_settings(); // nombre de pages
+        }
+        self.send_history();
+    }
+
     /// Appel `bookmarks(favoris, affichés)` : liste de la page vide dans la barre.
     pub(crate) fn bookmarks_js(&self) -> String {
         let rows: Vec<String> = bookmark_rows(self.bookmarks.items.iter())

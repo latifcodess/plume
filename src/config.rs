@@ -75,6 +75,7 @@ pub enum Action {
     ZoomReset,
     OpenMenu,
     ToggleBookmark,
+    OpenHistory,
 }
 
 const NAMED_ACTIONS: &[(&str, Action)] = &[
@@ -95,6 +96,7 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("zoom_reset", Action::ZoomReset),
     ("open_menu", Action::OpenMenu),
     ("toggle_bookmark", Action::ToggleBookmark),
+    ("open_history", Action::OpenHistory),
 ];
 
 impl Action {
@@ -176,6 +178,8 @@ pub fn default_keybinds() -> Vec<String> {
     .iter()
     .map(|(k, a)| format!("{m}+{k}={a}"))
     .collect();
+    // Historique : ⌘Y sur macOS (comme Safari), Ctrl+H ailleurs.
+    out.push(if cfg!(target_os = "macos") { "cmd+y=open_history" } else { "ctrl+h=open_history" }.into());
     if cfg!(target_os = "macos") {
         out.push("cmd+shift+]=next_tab".into());
         out.push("cmd+shift+[=previous_tab".into());
@@ -585,7 +589,7 @@ pub fn default_config_text() -> String {
          # <touches>=unbind retire un raccourci par défaut ; « keybind = clear » les retire tous.\n\
          # Actions : new_tab, close_tab, focus_address_bar, next_tab, previous_tab, goto_tab_1 à goto_tab_9,\n\
          # new_private_window, open_settings, reload_config, toggle_adblock_site, reload, back, forward,\n\
-         # zoom_in, zoom_out, zoom_reset, open_menu.\n",
+         # zoom_in, zoom_out, zoom_reset, open_menu, toggle_bookmark, open_history.\n",
     );
     for k in default_keybinds() {
         out.push_str(&format!("keybind = {k}\n"));

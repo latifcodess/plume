@@ -4,6 +4,7 @@ mod bookmarks;
 mod config;
 mod guard;
 mod history;
+mod history_page;
 mod library;
 mod menu;
 mod prefs;
@@ -39,6 +40,7 @@ use crate::{
 /// local_page() reconnaît les deux formes.
 const NEWTAB: &str = "plume://newtab";
 const SETTINGS: &str = "plume://settings";
+const HISTORY: &str = "plume://history";
 /// Intervalle de vérification des onglets à décharger.
 const UNLOAD_CHECK: Duration = Duration::from_secs(30);
 enum Msg {
@@ -68,6 +70,10 @@ enum Msg {
     Overlay(f64),
     /// Ouvre plume://settings (ou bascule sur l'onglet qui l'affiche déjà).
     OpenSettings,
+    /// Ouvre plume://history (ou bascule sur l'onglet qui l'affiche déjà).
+    OpenHistory,
+    /// Message de la page d'historique, dont l'origine a déjà été vérifiée.
+    HistoryPage(history_page::Command),
     /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
     Settings(settings::Setting),
     /// Action du menu ou d'un raccourci (keybind).
@@ -97,7 +103,7 @@ pub(crate) fn local_page(url: &str) -> Option<&'static str> {
         .strip_prefix("plume://")
         .or_else(|| url.strip_prefix("http://plume."))
         .or_else(|| url.strip_prefix("https://plume."))?;
-    ["newtab", "settings"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
+    ["newtab", "settings", "history"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
 }
 
 pub(crate) fn is_newtab(url: &str) -> bool {
@@ -198,6 +204,7 @@ impl App {
             Action::PreviousTab => self.handle(win, Msg::Switch((active + count - 1) % count)),
             Action::GotoTab(n) => self.handle(win, Msg::Switch(usize::from(n) - 1)),
             Action::OpenSettings => self.handle(win, Msg::OpenSettings),
+            Action::OpenHistory => self.handle(win, Msg::OpenHistory),
             Action::ReloadConfig => self.reload_config(true),
             Action::ToggleAdblockSite => self.handle(win, Msg::ToggleAdblock),
             Action::Reload | Action::Back | Action::Forward => {
@@ -363,6 +370,8 @@ impl App {
             Msg::CloseAt(i) => self.wins[t].close(&self.shared, i),
             Msg::Switch(i) => self.wins[t].switch(&self.shared, i),
             Msg::OpenSettings => self.open_settings(t),
+            Msg::OpenHistory => self.open_page(t, "history", HISTORY),
+            Msg::HistoryPage(cmd) => return self.history_page(t, cmd),
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {

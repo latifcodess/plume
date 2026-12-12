@@ -93,6 +93,7 @@ suivants dans le menu « Autres raccourcis ».
 | `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
 | `open_menu` | aucun | aucun |
 | `toggle_bookmark` | `cmd+d` | `ctrl+d` |
+| `open_history` | `cmd+y` | `ctrl+h` |
 
 ## Précédent et suivant
 
@@ -143,7 +144,7 @@ actif ; ⇧⌘B y ajoute une exception temporaire, sans toucher à `allowlist.tx
 
 ## Pages internes
 
-Les pages `plume://` (nouvel onglet, réglages) ne s'ouvrent que depuis Plume lui-même : barre
+Les pages `plume://` (nouvel onglet, réglages, historique) ne s'ouvrent que depuis Plume lui-même : barre
 d'adresse, menu, raccourcis, boutons, ou une autre page `plume://`. Un site web ne peut pas y
 mener, ni par un lien, une redirection, `window.location`, un formulaire, `window.open` ou un
 cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
@@ -165,8 +166,24 @@ L'historique (pages http/https visitées, sans les pages de résultats des moteu
 un fichier texte, `history.txt`, dans le dossier de données de Plume
 (`~/Library/Application Support/Plume`, `%APPDATA%\Plume` ou `~/.local/share/plume`). Il est
 chargé au démarrage et réécrit au plus toutes les 30 s et à la fermeture. Il garde au plus 5 000
-pages : les moins visitées et les plus anciennes sont retirées en premier. Pour l'effacer, supprimez
-ce fichier quand Plume est fermé.
+pages : les moins visitées et les plus anciennes sont retirées en premier.
+
+### Page d'historique
+
+`plume://history` (⌘Y, action `open_history`, ou « Historique » dans le menu ⋯ et le menu
+Navigation) liste les pages par jour (Aujourd'hui, Hier, puis la date) : heure de la dernière
+visite, titre, domaine. Clic : ouvre la page. Le champ du haut filtre en direct (titre et URL).
+
+- Au survol d'une ligne : une croix la supprime ; « Oublier ce site » supprime toutes les pages
+  du domaine (et de ses sous-domaines), après confirmation.
+- Cases à cocher au survol (⇧clic pour une plage), puis « Supprimer la sélection ».
+- « Effacer » : dernière heure, aujourd'hui, 7 derniers jours ou tout, après confirmation.
+
+L'historique garde une ligne par page, avec sa dernière visite : effacer une période supprime les
+pages visitées pendant cette période. Les suppressions sont écrites tout de suite dans
+`history.txt`, et les suggestions ne proposent plus ces pages. Comme `plume://settings`, la page
+n'accepte de messages que d'elle-même. En fenêtre privée, elle s'affiche, mais rien n'y est
+ajouté.
 
 ## Bloqueur de pubs et de traqueurs (macOS)
 

@@ -28,6 +28,7 @@ use crate::{
     local_page,
     prefs::{bg_color, effective_theme, local_html},
     private::Private,
+    history_page,
     settings,
     watch,
 };
@@ -143,6 +144,7 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
             let (status, body) = match local_page(&req.uri().to_string()) {
                 Some("newtab") => (200, local_html(include_str!("newtab.html"))),
                 Some("settings") => (200, local_html(include_str!("settings.html"))),
+                Some("history") => (200, local_html(include_str!("history.html"))),
                 _ => (404, String::new()),
             };
             Response::builder()
@@ -186,14 +188,20 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
         .with_document_title_changed_handler(move |title| {
             let _ = pt.send_event(Ev(None, Msg::Title(id, title)));
         })
-        // Seule la page plume://settings peut lire ou modifier les réglages : tout message venant
-        // d'un autre document (site web, cadre intégré…) est ignoré.
+        // Seule la page plume://settings peut lire ou modifier les réglages, et seule
+        // plume://history l'historique : tout message venant d'un autre document (site web, cadre
+        // intégré…) est ignoré.
         .with_ipc_handler(move |req| {
-            if !settings::trusted_origin(&req.uri().to_string()) {
-                return;
-            }
-            if let Some(s) = settings::parse(req.body()) {
-                let _ = ps.send_event(Ev(None, Msg::Settings(s)));
+            let origin = req.uri().to_string();
+            let msg = if settings::trusted_origin(&origin) {
+                settings::parse(req.body()).map(Msg::Settings)
+            } else if history_page::trusted_origin(&origin) {
+                history_page::parse(req.body()).map(Msg::HistoryPage)
+            } else {
+                None
+            };
+            if let Some(msg) = msg {
+                let _ = ps.send_event(Ev(None, msg));
             }
         })
         ;

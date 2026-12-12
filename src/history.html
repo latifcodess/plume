@@ -1,0 +1,191 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Historique</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    /* Mêmes couleurs que bar.html et settings.html */
+    --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
+    --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
+    --field: #fff; --accent: color-mix(in srgb, var(--fg) 72%, transparent); --danger: #d70015;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
+      --hover: rgb(255 255 255 / .05); --on: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .08);
+      --field: rgb(255 255 255 / .1); --danger: #ff6961;
+    }
+  }
+  * { margin: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg); padding: 48px 24px;
+    font: 13px/1.4 var(--font, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; margin-bottom: 20px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  input[type=search], select, button {
+    font: inherit; color: var(--fg); background: var(--field); border: 0; border-radius: 7px;
+    box-shadow: 0 0 0 1px var(--line); height: 28px; padding: 0 10px; outline: none;
+  }
+  input[type=search]:focus, select:focus, button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+  button { cursor: default; }
+  button:hover { background: var(--on); }
+  button.danger { color: var(--danger); }
+  .bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  #q { flex: 1; min-width: 0; }
+  #confirm, #selbar { display: none; }
+  .confirming #clear { display: none; }
+  .confirming #confirm { display: flex; gap: 8px; }
+  .selecting #selbar { display: flex; }
+  #selbar { align-items: center; gap: 8px; margin-bottom: 12px; }
+  #selbar span { flex: 1; color: var(--muted); }
+  #private { display: none; margin-bottom: 12px; }
+  .private #private { display: block; }
+
+  h2 { font-size: 12px; font-weight: 600; color: var(--muted); padding: 18px 0 6px; border-bottom: 1px solid var(--line); }
+  h2:first-letter { text-transform: uppercase; }
+  /* Ligne : case (au survol, ou dès qu'une ligne est choisie), heure, titre, domaine en gris,
+     puis « Oublier ce site » et croix au survol. */
+  .r { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 4px; border-radius: 6px; }
+  .r:hover { background: var(--hover); }
+  .r input { flex: none; appearance: none; -webkit-appearance: none; width: 14px; height: 14px; border-radius: 4px;
+    box-shadow: inset 0 0 0 1px var(--muted); visibility: hidden; }
+  .r input:checked { background: var(--fg); box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--bg); }
+  .r:hover input, .selecting .r input { visibility: visible; }
+  .r .t { flex: none; width: 40px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .r a { flex: 0 1 auto; min-width: 0; color: var(--fg); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .r a:hover { text-decoration: underline; }
+  .r .h { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .r button { height: 22px; padding: 0 8px; font-size: 12px; background: none; box-shadow: none; color: var(--muted); visibility: hidden; }
+  .r button:hover { color: var(--fg); background: var(--on); }
+  .r:hover button { visibility: visible; }
+  .r button.sure { color: var(--danger); visibility: visible; }
+  #empty { padding: 24px 0; }
+</style><style>/*CSS*/</style></head>
+<body><main>
+  <h1>Historique</h1>
+  <p class="hint" id="private">Fenêtre privée : les pages visitées ici ne sont pas ajoutées à l'historique.</p>
+  <div class="bar" id="tools">
+    <input type="search" id="q" placeholder="Rechercher dans l'historique" spellcheck="false" autocomplete="off">
+    <select id="range" aria-label="Période à effacer">
+      <option value="hour">Dernière heure</option>
+      <option value="today">Aujourd'hui</option>
+      <option value="week">7 derniers jours</option>
+      <option value="all">Tout</option>
+    </select>
+    <button id="clear" class="danger">Effacer</button>
+    <span id="confirm"><button id="cancel">Annuler</button><button id="confirm-clear" class="danger">Confirmer</button></span>
+  </div>
+  <div id="selbar"><span id="count"></span><button id="unselect">Annuler</button><button id="remove" class="danger">Supprimer la sélection</button></div>
+  <div id="list"></div>
+  <p class="hint" id="empty"></p>
+</main>
+<script>
+  // Seule cette page (plume://history) est écoutée par Rust pour l'historique : chaque message
+  // est vérifié côté Rust d'après l'URL du document qui l'envoie. Intégrée dans un cadre par une
+  // autre page, elle ne fait rien.
+  if (window.top !== window) { document.documentElement.textContent = ''; throw new Error('cadre refusé'); }
+  const $ = id => document.getElementById(id);
+  const send = m => window.ipc.postMessage(m);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  let entries = [];          // [url, titre, domaine, visite (s)], du plus récent au plus ancien
+  let shown = [];            // lignes affichées (après filtre), dans l'ordre
+  const chosen = new Set();  // URL choisies
+  let anchor = -1;           // dernière case cliquée (plage avec ⇧)
+
+  // Jour d'une visite : Aujourd'hui, Hier, puis la date.
+  const midnight = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+  const dayLabel = t => {
+    const today = midnight();
+    if (t >= today) return "Aujourd'hui";
+    if (t >= today - 86400) return 'Hier';
+    const d = new Date(t * 1000);
+    const opts = { weekday: 'long', day: 'numeric', month: 'long' };
+    if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+    return d.toLocaleDateString('fr-FR', opts);
+  };
+  const time = t => new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+  const updateSelection = () => {
+    for (const url of [...chosen]) if (!entries.some(e => e[0] === url)) chosen.delete(url);
+    document.body.classList.toggle('selecting', chosen.size > 0);
+    $('count').textContent = chosen.size === 1 ? '1 page choisie' : chosen.size + ' pages choisies';
+  };
+
+  // Texte brut uniquement ; lien seulement vers une adresse http(s).
+  const render = () => {
+    const words = $('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    shown = entries.filter(([url, title]) => {
+      const hay = (title + '\n' + url).toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
+    const list = $('list'), frag = document.createDocumentFragment();
+    let day = null;
+    shown.forEach(([url, title, host, last], i) => {
+      const label = dayLabel(last);
+      if (label !== day) { day = label; frag.append(el('h2', null, label)); }
+      const r = el('div', 'r');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = chosen.has(url);
+      box.setAttribute('aria-label', 'Choisir');
+      box.addEventListener('click', e => {
+        const on = box.checked;
+        if (e.shiftKey && anchor >= 0) {
+          const [a, b] = anchor < i ? [anchor, i] : [i, anchor];
+          for (let j = a; j <= b; j++) on ? chosen.add(shown[j][0]) : chosen.delete(shown[j][0]);
+          render();
+        } else on ? chosen.add(url) : chosen.delete(url);
+        anchor = i;
+        updateSelection();
+      });
+      const link = el('a', null, title || host || url);
+      if (/^https?:\/\//i.test(url)) link.href = url;
+      link.title = url;
+      const forget = el('button', null, 'Oublier ce site');
+      forget.title = 'Supprimer toutes les pages de ' + host;
+      // En deux temps : « Oublier ce site » puis « Confirmer ? » (3 s).
+      forget.addEventListener('click', () => {
+        if (forget.classList.contains('sure')) { send('forget:' + host); return; }
+        forget.classList.add('sure');
+        forget.textContent = 'Confirmer ?';
+        setTimeout(() => { forget.classList.remove('sure'); forget.textContent = 'Oublier ce site'; }, 3000);
+      });
+      if (!host) forget.hidden = true;
+      const cross = el('button', null, '✕');
+      cross.title = "Supprimer de l'historique";
+      cross.addEventListener('click', () => send('remove:' + url));
+      r.append(box, el('span', 't', time(last)), link, el('span', 'h', host), forget, cross);
+      frag.append(r);
+    });
+    list.textContent = '';
+    list.append(frag);
+    $('empty').textContent = entries.length === 0 ? 'Historique vide.' : shown.length === 0 ? 'Aucune page ne correspond.' : '';
+    updateSelection();
+  };
+
+  // load(état) : appelé par Rust au chargement et après chaque changement.
+  window.load = s => {
+    entries = s.entries;
+    document.body.classList.toggle('private', s.private);
+    $('tools').classList.remove('confirming');
+    render();
+  };
+
+  $('q').addEventListener('input', () => { anchor = -1; render(); });
+  $('unselect').addEventListener('click', () => { chosen.clear(); render(); });
+  $('remove').addEventListener('click', () => { if (chosen.size) send('remove:' + [...chosen].join('\n')); });
+  $('clear').addEventListener('click', () => $('tools').classList.add('confirming'));
+  $('cancel').addEventListener('click', () => $('tools').classList.remove('confirming'));
+  $('confirm-clear').addEventListener('click', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const since = { hour: now - 3600, today: midnight(), week: now - 7 * 86400 }[$('range').value];
+    send(since === undefined ? 'clear-all' : 'clear-since:' + Math.floor(since));
+  });
+  // Liste rafraîchie quand on revient sur la page (nouvelles visites entre-temps).
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) send('get'); });
+  window.addEventListener('focus', () => send('get'));
+
+  send('get');
+</script></body></html>

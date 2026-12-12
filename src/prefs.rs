@@ -269,8 +269,13 @@ impl App {
     /// Ouvre plume://settings, ou bascule sur l'onglet qui l'affiche déjà (dans n'importe quelle
     /// fenêtre, alors mise au premier plan).
     pub(crate) fn open_settings(&mut self, target: usize) {
+        self.open_page(target, "settings", SETTINGS);
+    }
+
+    /// Ouvre la page interne `page` (adresse `url`), ou bascule sur l'onglet qui l'affiche déjà.
+    pub(crate) fn open_page(&mut self, target: usize, page: &str, url: &str) {
         let found = self.wins.iter().enumerate().find_map(|(w, win)| {
-            win.tabs.iter().position(|t| local_page(&t.url) == Some("settings")).map(|i| (w, i))
+            win.tabs.iter().position(|t| local_page(&t.url) == Some(page)).map(|i| (w, i))
         });
         match found {
             Some((w, i)) => {
@@ -281,7 +286,7 @@ impl App {
             }
             None => {
                 let id = self.new_id();
-                self.wins[target].open(&self.shared, id, SETTINGS);
+                self.wins[target].open(&self.shared, id, url);
             }
         }
     }
@@ -303,6 +308,7 @@ impl App {
             Setting::ClearHistory => {
                 self.history.clear();
                 self.send_settings();
+                self.send_history();
             }
             Setting::OpenConfig => {
                 if let Some(path) = &self.config_path {

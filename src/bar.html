@@ -529,7 +529,8 @@
     menuEl.append(item('Moteur de recherche', current + (engineOpen ? ' ▾' : ' ▸'), () => { engineOpen = !engineOpen; window.menu(last, false); }));
     if (engineOpen) for (const [name, label] of s.engines)
       menuEl.append(item(label, '', keep('set:search:' + name), { sub: true, check: name === s.search }));
-    menuEl.append(item(s.private ? 'Historique (rien en fenêtre privée)' : 'Historique', s.history, keep('set:history:' + (s.history ? 'off' : 'on'))));
+    menuEl.append(item('Historique', k.open_history, act('act:open_history')),
+      item(s.private ? "Enregistrer l'historique (rien en fenêtre privée)" : "Enregistrer l'historique", s.history, keep('set:history:' + (s.history ? 'off' : 'on'))));
     const theme = el('div', 'mrow');
     theme.append(el('span', 'ml', 'Thème'));
     for (const [name, label] of [['system', 'Système'], ['light', 'Clair'], ['dark', 'Sombre']])

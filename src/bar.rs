@@ -211,6 +211,7 @@ pub(crate) fn render(bar: &WebView, tabs: &[Tab], active: usize, blocker: &Block
         js_str(match local_page(&t.url) {
             Some("newtab") => "",
             Some("settings") if t.title.is_empty() => "Réglages",
+            Some("history") if t.title.is_empty() => "Historique",
             _ => &t.title,
         })
     });
@@ -243,6 +244,7 @@ impl App {
             Action::ZoomReset,
             Action::ToggleAdblockSite,
             Action::OpenSettings,
+            Action::OpenHistory,
             Action::ReloadConfig,
             Action::ToggleBookmark,
         ]

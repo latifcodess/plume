@@ -47,7 +47,6 @@ impl Entry {
     }
 
     /// Hôte sans « www. ».
-    #[cfg(test)]
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -107,6 +106,27 @@ impl History {
         self.index.clear();
         self.dirty = true;
         self.flush();
+    }
+
+    /// Pages enregistrées, de la plus récemment visitée à la plus ancienne.
+    pub fn recent(&self) -> Vec<&Entry> {
+        let mut v: Vec<&Entry> = self.entries.iter().collect();
+        v.sort_by_key(|e| std::cmp::Reverse(e.last));
+        v
+    }
+
+    /// Supprime les pages pour lesquelles `gone` est vrai, en mémoire puis dans le fichier.
+    /// Rend le nombre de pages supprimées.
+    pub fn remove_where(&mut self, gone: impl Fn(&Entry) -> bool) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| !gone(e));
+        let removed = before - self.entries.len();
+        if removed > 0 {
+            self.index = self.entries.iter().enumerate().map(|(i, e)| (e.url.clone(), i)).collect();
+            self.dirty = true;
+            self.flush();
+        }
+        removed
     }
 
     /// Enregistre une visite (l'appelant écarte les pages plume:// et les recherches).

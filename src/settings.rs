@@ -67,8 +67,13 @@ pub fn parse(body: &str) -> Option<Setting> {
 /// émetteur, pas de l'onglet) ou par WebView2 (Source) : plume://settings, ou
 /// http://plume.settings/ sous Windows, où wry sert les protocoles personnalisés ainsi.
 pub fn trusted_origin(origin: &str) -> bool {
-    let rest = origin.strip_prefix("plume://settings").or_else(|| {
-        if cfg!(target_os = "windows") { origin.strip_prefix("http://plume.settings") } else { None }
+    page_origin(origin, "settings")
+}
+
+/// `origin` est exactement la page interne plume://<page> (ou http://plume.<page>/ sous Windows).
+pub fn page_origin(origin: &str, page: &str) -> bool {
+    let rest = origin.strip_prefix("plume://").and_then(|r| r.strip_prefix(page)).or_else(|| {
+        if cfg!(target_os = "windows") { origin.strip_prefix("http://plume.").and_then(|r| r.strip_prefix(page)) } else { None }
     });
     matches!(rest, Some("" | "/"))
 }
