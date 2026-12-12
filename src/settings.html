@@ -26,7 +26,7 @@
   .row { display: flex; align-items: center; gap: 12px; min-height: 28px; }
   .row label, .row .name { flex: 1; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  select, input[type=number], button {
+  select, input[type=number], input[type=text], button {
     font: inherit; color: var(--fg); background: var(--field); border: 0; border-radius: 7px;
     box-shadow: 0 0 0 1px var(--line); height: 28px; padding: 0 10px; outline: none;
   }
@@ -57,6 +57,10 @@
   .confirming #clear { display: none; }
   .confirming #confirm { display: flex; gap: 8px; }
   #path { word-break: break-all; }
+  /* Favoris : nom modifiable, domaine en gris, boutons ↑ ↓ et Retirer. */
+  #bookmarks input[type=text] { flex: 1; min-width: 0; }
+  #bookmarks .host { flex: 0 1 auto; max-width: 35%; color: var(--muted); font-size: 12px; }
+  #bookmarks button.mv { width: 28px; padding: 0; }
 </style><style>/*CSS*/</style></head>
 <body><main>
   <h1>Réglages</h1>
@@ -100,6 +104,12 @@
     <div class="name">Sites en exception du bloqueur</div>
     <p class="hint">Le bloqueur ne s'applique pas à ces sites ni à leurs sous-domaines (⇧⌘B sur un site pour l'ajouter).</p>
     <ul id="allowed"></ul>
+  </section>
+
+  <section>
+    <div class="name">Favoris</div>
+    <p class="hint">Affichés sur la page vide, champ vide. ⌘D ajoute ou retire la page actuelle. Fichier bookmarks.txt, à côté du fichier de configuration, modifiable à la main.</p>
+    <ul id="bookmarks"></ul>
   </section>
 
   <section>
@@ -155,6 +165,7 @@
       li.textContent = 'Aucun site.';
       list.append(li);
     }
+    loadBookmarks(s.bookmarks);
     for (const domain of s.allowed) {
       const li = document.createElement('li');
       const name = document.createElement('span');
@@ -164,6 +175,53 @@
       remove.addEventListener('click', () => send('unallow:' + domain));
       li.append(name, remove);
       list.append(li);
+    }
+  };
+
+  // Favoris : liste refaite à chaque état, sauf pendant qu'un nom est en cours de saisie. Le
+  // bouton qui vient d'être utilisé (↑, ↓) reprend le focus à la nouvelle place du favori.
+  let refocus = null;
+  const loadBookmarks = marks => {
+    const list = $('bookmarks');
+    if (list.contains(document.activeElement) && document.activeElement.type === 'text') return;
+    list.textContent = '';
+    if (marks.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'hint';
+      li.textContent = 'Aucun favori.';
+      list.append(li);
+    }
+    marks.forEach(([name, url], i) => {
+      const li = document.createElement('li');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = name;
+      input.title = url;
+      input.setAttribute('aria-label', 'Nom du favori');
+      input.addEventListener('change', () => { if (input.value.trim()) send('bm-rename:' + i + ':' + input.value); });
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
+      input.addEventListener('blur', () => send('get')); // nom vide : on remet l'ancien
+      const host = document.createElement('span');
+      host.className = 'host';
+      try { host.textContent = new URL(url).hostname.replace(/^www\./, ''); } catch { host.textContent = url; }
+      host.title = url;
+      const button = (text, title, msg, cls, disabled) => {
+        const b = document.createElement('button');
+        b.textContent = text; b.title = title; b.className = cls; b.disabled = disabled;
+        b.addEventListener('click', () => { refocus = msg === 'bm-up' ? [i - 1, cls] : msg === 'bm-down' ? [i + 1, cls] : null; send(msg + ':' + i); });
+        return b;
+      };
+      li.append(input, host,
+        button('↑', 'Monter', 'bm-up', 'mv up', i === 0),
+        button('↓', 'Descendre', 'bm-down', 'mv down', i === marks.length - 1),
+        button('Retirer', 'Retirer des favoris', 'bm-remove', 'rm', false));
+      list.append(li);
+    });
+    if (refocus) {
+      const [i, cls] = refocus;
+      refocus = null;
+      const b = list.children[i]?.querySelector('.' + cls.split(' ')[1]);
+      if (b && !b.disabled) b.focus();
     }
   };
 

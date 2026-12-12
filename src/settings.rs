@@ -21,13 +21,18 @@ pub enum Setting {
     /// Ouvre config.txt dans l'éditeur par défaut du système.
     OpenConfig,
     ReloadConfig,
+    /// Favori n° i : renommer, retirer, monter (true) ou descendre d'un cran.
+    BookmarkRename(usize, String),
+    BookmarkRemove(usize),
+    BookmarkMove(usize, bool),
 }
 
 /// Délai de déchargement maximal accepté depuis la page (une semaine).
 const MAX_UNLOAD_MIN: u64 = 7 * 24 * 60;
 
 /// Lit un message de la page : `get`, `search:<moteur>`, `adblock:on|off`, `history:on|off`,
-/// `unload:<minutes>`, `unallow:<domaine>`, `clear-history`, `open-config`, `reload-config`.
+/// `unload:<minutes>`, `unallow:<domaine>`, `clear-history`, `open-config`, `reload-config`,
+/// `bm-rename:<i>:<nom>`, `bm-remove:<i>`, `bm-up:<i>`, `bm-down:<i>`.
 pub fn parse(body: &str) -> Option<Setting> {
     let (cmd, arg) = body.split_once(':').unwrap_or((body, ""));
     let on = |v: &str| match v {
@@ -46,6 +51,13 @@ pub fn parse(body: &str) -> Option<Setting> {
         "clear-history" if arg.is_empty() => Setting::ClearHistory,
         "open-config" if arg.is_empty() => Setting::OpenConfig,
         "reload-config" if arg.is_empty() => Setting::ReloadConfig,
+        "bm-rename" => {
+            let (i, name) = arg.split_once(':')?;
+            Setting::BookmarkRename(i.parse().ok()?, name.into())
+        }
+        "bm-remove" => Setting::BookmarkRemove(arg.parse().ok()?),
+        "bm-up" => Setting::BookmarkMove(arg.parse().ok()?, true),
+        "bm-down" => Setting::BookmarkMove(arg.parse().ok()?, false),
         _ => return None,
     })
 }
@@ -74,6 +86,7 @@ pub struct State<'a> {
     pub entries: usize,
     pub unload_min: u64,
     pub allowed: Vec<String>,
+    pub bookmarks: &'a [crate::bookmarks::Bookmark],
 }
 
 /// Moteurs proposés, `[nom,libellé],…` : ceux de ENGINES, plus le moteur personnalisé s'il y
@@ -93,8 +106,9 @@ pub fn engines_js(search_url: &str) -> String {
 pub fn state_js(s: &State) -> String {
     use crate::js_str;
     let allowed: Vec<String> = s.allowed.iter().map(|d| js_str(d)).collect();
+    let bookmarks: Vec<String> = s.bookmarks.iter().map(|b| format!("[{},{}]", js_str(&b.name), js_str(&b.url))).collect();
     format!(
-        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{}}})",
+        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{},bookmarks:[{}]}})",
         js_str(s.search),
         engines_js(s.search_url),
         s.adblock,
@@ -104,6 +118,7 @@ pub fn state_js(s: &State) -> String {
         s.unload_min,
         allowed.join(","),
         js_str(&s.config_path),
+        bookmarks.join(","),
     )
 }
 
@@ -156,6 +171,11 @@ mod tests {
         assert_eq!(parse("unallow:"), None);
         assert_eq!(parse("clear-history"), Some(Setting::ClearHistory));
         assert_eq!(parse("go:https://evil.example"), None);
+        assert_eq!(parse("bm-rename:2:Le: Monde"), Some(Setting::BookmarkRename(2, "Le: Monde".into())));
+        assert_eq!(parse("bm-rename:x:a"), None);
+        assert_eq!(parse("bm-remove:0"), Some(Setting::BookmarkRemove(0)));
+        assert_eq!(parse("bm-up:1"), Some(Setting::BookmarkMove(1, true)));
+        assert_eq!(parse("bm-down:-1"), None);
     }
 
     #[test]
@@ -169,8 +189,9 @@ mod tests {
             entries: 3,
             unload_min: 5,
             allowed: vec!["a\"b".into()],
+            bookmarks: &[crate::bookmarks::Bookmark { name: "</script>".into(), url: "https://a.example".into() }],
         });
         assert!(js.starts_with(r#"load({search:"duckduckgo",engines:[["google","Google"],"#), "{js}");
-        assert!(js.ends_with(r#"history:false,entries:3,unload:5,allowed:["a\"b"],configPath:"/x"})"#), "{js}");
+        assert!(js.ends_with(r#"history:false,entries:3,unload:5,allowed:["a\"b"],configPath:"/x",bookmarks:[["</script>","https://a.example"]]})"#), "{js}");
     }
 }

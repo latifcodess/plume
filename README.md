@@ -53,6 +53,7 @@ terminal et par un petit message dans la barre ; la valeur précédente est gard
 |---|---|---|
 | `search` | `google`, `duckduckgo`, `brave`, `startpage`, `ecosia`, `custom` | `google` |
 | `search-url` | avec `search = custom` : URL de recherche, `{q}` = texte cherché | vide |
+| `show-bookmarks` | `true`, `false` : favoris sur la page vide quand le champ est vide | `true` |
 | `homepage` | page des nouveaux onglets et fenêtres : `plume://newtab` ou une URL http(s) | `plume://newtab` |
 
 ### Confidentialité et performance
@@ -91,12 +92,33 @@ suivants dans le menu « Autres raccourcis ».
 | `back`, `forward` | `cmd+[`, `cmd+]` | `ctrl+[`, `ctrl+]` |
 | `zoom_in`, `zoom_out`, `zoom_reset` | `cmd+equal`, `cmd+minus`, `cmd+0` | `ctrl+equal`, `ctrl+minus`, `ctrl+0` |
 | `open_menu` | aucun | aucun |
+| `toggle_bookmark` | `cmd+d` | `ctrl+d` |
 
 ## Précédent et suivant
 
 Deux flèches à gauche de la barre (après les feux tricolores sur macOS) reculent et avancent dans
 l'onglet actif, comme ⌘[ et ⌘]. Elles sont grisées quand c'est impossible, et sur un onglet
 déchargé jusqu'à son rechargement. `show-nav-buttons = false` les masque.
+
+## Favoris
+
+Pas de barre de favoris : sur la page vide, quand le champ est vide, la liste des favoris
+prend la place des suggestions, dans le même style (nom, puis domaine en gris). Dès qu'on
+tape, les suggestions la remplacent ; en effaçant tout, elle revient. Sur un site, le champ
+vide n'affiche rien.
+
+- ↑/↓ et Entrée choisissent et ouvrent un favori ; clic : onglet actif ; ⌘clic ou clic
+  molette : nouvel onglet.
+- ⌘D (`toggle_bookmark`) ou « Ajouter aux favoris / Retirer des favoris » dans le menu ⋯ :
+  ajoute ou retire la page actuelle. Le nom est le titre de la page raccourci (« Le Monde.fr
+  – Actualités et infos » → « Le Monde »).
+- Les favoris passent aussi dans les suggestions quand on tape, avant l'historique.
+- Réglages : section Favoris pour renommer, retirer et réordonner (↑/↓).
+- Stockage : `bookmarks.txt`, à côté de `config.txt`, une ligne `nom = url` par favori dans
+  l'ordre d'affichage. Modifiable à la main, relu quand Plume revient au premier plan (ou
+  avec ⇧⌘,).
+- Fenêtre privée : les favoris s'affichent, mais ⌘D n'écrit rien.
+- `show-bookmarks = false` masque la liste de la page vide.
 
 ## Menu ⋯
 

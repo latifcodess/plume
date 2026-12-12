@@ -74,6 +74,7 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     OpenMenu,
+    ToggleBookmark,
 }
 
 const NAMED_ACTIONS: &[(&str, Action)] = &[
@@ -93,6 +94,7 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("zoom_out", Action::ZoomOut),
     ("zoom_reset", Action::ZoomReset),
     ("open_menu", Action::OpenMenu),
+    ("toggle_bookmark", Action::ToggleBookmark),
 ];
 
 impl Action {
@@ -169,6 +171,7 @@ pub fn default_keybinds() -> Vec<String> {
         ("equal", "zoom_in"),
         ("minus", "zoom_out"),
         ("0", "zoom_reset"),
+        ("d", "toggle_bookmark"),
     ]
     .iter()
     .map(|(k, a)| format!("{m}+{k}={a}"))
@@ -216,6 +219,8 @@ pub struct Config {
     pub show_new_tab_button: bool,
     pub show_settings_button: bool,
     pub show_menu_button: bool,
+    /// Favoris sur la page vide quand le champ est vide.
+    pub show_bookmarks: bool,
     pub newtab_text: String,
     pub suggestions_max: usize,
     /// Nom d'un moteur de ENGINES, ou « custom » (search_url).
@@ -252,6 +257,7 @@ impl Default for Config {
             show_new_tab_button: true,
             show_settings_button: true,
             show_menu_button: true,
+            show_bookmarks: true,
             newtab_text: "Plume".into(),
             suggestions_max: 8,
             search: "google".into(),
@@ -301,6 +307,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Apparence", "suggestions-max", "8", "Nombre maximal de suggestions sous la barre (1 à 20)."),
     ("Navigation", "search", "google", "Moteur : google, duckduckgo, brave, startpage, ecosia ou custom."),
     ("Navigation", "search-url", "", "Avec search = custom : URL de recherche, {q} = texte cherché."),
+    ("Navigation", "show-bookmarks", "true", "Favoris (bookmarks.txt) sur la page vide quand le champ est vide (true ou false)."),
     ("Navigation", "homepage", "plume://newtab", "Page des nouveaux onglets et fenêtres : plume://newtab ou une URL."),
     ("Confidentialité", "history", "true", "Enregistrer l'historique (true ou false)."),
     ("Confidentialité", "adblock", "true", "Bloqueur de pubs et de traqueurs, macOS (true ou false)."),
@@ -404,6 +411,7 @@ impl Config {
             "show-new-tab-button" => self.show_new_tab_button = parse_bool(v)?,
             "show-settings-button" => self.show_settings_button = parse_bool(v)?,
             "show-menu-button" => self.show_menu_button = parse_bool(v)?,
+            "show-bookmarks" => self.show_bookmarks = parse_bool(v)?,
             "newtab-text" => {
                 if v.chars().count() > 200 || v.chars().any(char::is_control) {
                     return Err("texte d'une ligne de 200 caractères au plus attendu".into());
@@ -469,6 +477,7 @@ impl Config {
             "show-new-tab-button" => self.show_new_tab_button = prev.show_new_tab_button,
             "show-settings-button" => self.show_settings_button = prev.show_settings_button,
             "show-menu-button" => self.show_menu_button = prev.show_menu_button,
+            "show-bookmarks" => self.show_bookmarks = prev.show_bookmarks,
             "newtab-text" => self.newtab_text = prev.newtab_text.clone(),
             "suggestions-max" => self.suggestions_max = prev.suggestions_max,
             "search" => self.search = prev.search.clone(),

@@ -125,7 +125,12 @@
      - html.blank (onglet vide) : dans l'espace vide de la page, sans cadre, même fond qu'elle,
        texte des lignes à l'aplomb du texte du champ ;
      - sinon : îlot flottant sous la barre, aligné sur le champ, 720 px au plus. */
-  #list { display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px); background: var(--bg); }
+  #list {
+    display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px); background: var(--bg);
+    /* Trop de lignes pour la fenêtre (favoris) : défile, sans barre visible. */
+    max-height: calc(var(--win-h, 100000px) - var(--bar-h) - 24px); overflow-y: auto; scrollbar-width: none;
+  }
+  #list::-webkit-scrollbar { display: none; }
   html.list #list { display: block; }
   html.blank #list { left: 0; right: 0; padding: 8px 16px 12px calc(var(--x, 92px) - 30px); }
   html:not(.blank) #list {
@@ -248,6 +253,7 @@
     url.value = value;
     url.focus();
     url.select();
+    if (!value) query(); // page vide : favoris
   };
   const newTab = () => { send('new'); edit(''); };
 
@@ -295,6 +301,7 @@
   const select = i => {
     sel = i;
     [...list.children].forEach((r, j) => r.classList.toggle('sel', j === i));
+    list.children[i]?.scrollIntoView({ block: 'nearest' });
   };
   // Texte brut uniquement : les mots tapés sont entourés de <mark> créés en DOM, jamais en HTML.
   const highlight = (el, text, typed) => {
@@ -333,18 +340,16 @@
     ghost(); query();
   };
 
-  // suggest(texte, [[genre, texte principal, info, cible]…], complétion) : appelé par Rust.
-  window.suggest = (text, items, comp) => {
-    if (!root.classList.contains('edit') || text !== url.value) return; // réponse périmée
-    rows = items; rowsFor = text; rest = comp; restFor = text;
-    ghost();
+  // Lignes de la liste : [genre, texte principal, info, cible]. Texte brut uniquement.
+  const fill = (items, text) => {
+    rows = items; rowsFor = text;
     list.textContent = '';
     for (const [kind, main, detail] of items) {
       const r = rowTpl.cloneNode(true);
       r.classList.add(kind);
       if (kind === 'tab') r.querySelector('.i').title = "Basculer vers l'onglet";
       // Recherche et adresse : le texte principal est le texte tapé, il n'est pas mis en gras.
-      const typed = kind === 'tab' || kind === 'hist' ? text : '';
+      const typed = kind === 'tab' || kind === 'hist' || kind === 'mark' ? text : '';
       highlight(r.querySelector('.a'), main, typed);
       highlight(r.querySelector('.h'), info(kind, detail), typed);
       list.append(r);
@@ -353,13 +358,31 @@
     place();
     showList(items.length > 0);
   };
-  const query = () => {
-    if (url.value.trim()) send('q:' + url.value);
-    else { rest = ''; ghost(); closeList(); } // texte vide : aucune liste
+  // suggest(texte, [[genre, texte principal, info, cible]…], complétion) : appelé par Rust.
+  window.suggest = (text, items, comp) => {
+    if (!root.classList.contains('edit') || text !== url.value) return; // réponse périmée
+    rest = comp; restFor = text;
+    ghost();
+    fill(items, text);
   };
-  const open = i => {
+  // Favoris (bookmarks(favoris, affichés), envoyés par Rust) : sur la page vide, champ vide,
+  // ils prennent la place des suggestions, dans le même style.
+  let marks = [], showMarks = true;
+  window.bookmarks = (items, show) => {
+    marks = items; showMarks = show;
+    if (root.classList.contains('edit') && !url.value.trim()) query();
+  };
+  const query = () => {
+    if (url.value.trim()) { send('q:' + url.value); return; }
+    rest = ''; ghost();
+    if (showMarks && marks.length && root.classList.contains('blank')) fill(marks.map(([name, h, u]) => ['mark', name, h, u]), url.value);
+    else closeList(); // sur un site, champ vide : aucune liste
+  };
+  // Ouvre la ligne i : onglet existant, sinon l'adresse dans l'onglet actif ou (⌘clic, clic
+  // molette) dans un nouvel onglet.
+  const open = (i, newTab = false) => {
     const [kind, , , target] = rows[i];
-    send(kind === 'tab' ? 'tab:' + target : 'go:' + target);
+    send(kind === 'tab' ? 'tab:' + target : (newTab ? 'open:' : 'go:') + target);
     url.blur();
   };
 
@@ -409,7 +432,11 @@
   });
   list.addEventListener('click', e => {
     const r = e.target.closest('.s');
-    if (r) open([...list.children].indexOf(r));
+    if (r) open([...list.children].indexOf(r), e.metaKey || e.ctrlKey);
+  });
+  list.addEventListener('auxclick', e => {
+    const r = e.target.closest('.s');
+    if (r && e.button === 1) open([...list.children].indexOf(r), true);
   });
   // Onglets : clic = basculer (sur l'onglet actif : saisie), croix ou clic molette = fermer.
   const index = t => [...tabs.children].indexOf(t);
@@ -468,7 +495,8 @@
     menuEl.append(
       item('Nouvel onglet', k.new_tab, () => { closeMenu(); newTab(); }),
       item('Nouvelle fenêtre privée', k.new_private_window, act('act:new_private_window')),
-      el('hr'));
+      el('hr'),
+      item(s.bookmarked ? 'Retirer des favoris' : 'Ajouter aux favoris', k.toggle_bookmark, act('act:toggle_bookmark'), { disabled: !s.bookmarkable }));
     const zoom = el('div', 'mrow');
     const zb = (text, title, m, cls = '') => { const b = el('button', cls, text); b.title = title; b.addEventListener('click', keep(m)); return b; };
     zoom.append(el('span', 'ml', 'Zoom'),
@@ -550,7 +578,10 @@
     full = list[active] ?? '';
     $('back').disabled = !back;
     $('fwd').disabled = !fwd;
+    const wasBlank = root.classList.contains('blank');
     root.classList.toggle('blank', blank);
+    // Nouvel onglet ouvert pendant la saisie (champ vide) : favoris affichés, ou retirés.
+    if (wasBlank !== blank && root.classList.contains('edit') && !url.value.trim()) query();
     root.classList.toggle('single', list.length < 2);
     while (tabs.children.length < list.length) tabs.append(tpl.cloneNode(true));
     while (tabs.children.length > list.length) tabs.lastChild.remove();

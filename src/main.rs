@@ -1,4 +1,5 @@
 mod adblock;
+mod bookmarks;
 mod config;
 mod guard;
 mod history;
@@ -16,6 +17,7 @@ use std::{
 };
 
 use adblock::{Blocker, Temp};
+use bookmarks::{Bookmark, Bookmarks};
 use config::{Action, Config, ENGINES, ThemePref};
 use guard::{Guard, Trust};
 use history::History;
@@ -87,6 +89,8 @@ enum Msg {
     /// Historique de l'onglet `id` changé sans chargement possible (pushState, précédent…) :
     /// flèches et URL à mettre à jour.
     History(u32),
+    /// Ouvre une adresse dans un nouvel onglet (⌘clic ou clic molette sur un favori).
+    OpenNew(String),
     /// La barre ouvre son menu ⋯ (ou le rafraîchit) ; `true` = ouvert au clavier.
     MenuState(bool),
     /// Menu fermé au clavier : le focus revient à la page.
@@ -281,6 +285,11 @@ pub(crate) fn local_page(url: &str) -> Option<&'static str> {
     ["newtab", "settings"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
 }
 
+/// Page qu'on peut mettre en favori : une adresse, pas une page plume:// ni un onglet vide.
+fn bookmarkable(url: &str) -> bool {
+    !url.is_empty() && local_page(url).is_none() && !url.starts_with("about:")
+}
+
 pub(crate) fn is_newtab(url: &str) -> bool {
     local_page(url) == Some("newtab")
 }
@@ -356,6 +365,7 @@ fn js_str(s: &str) -> String {
 fn parse_ipc(body: &str) -> Option<Msg> {
     Some(match body.split_once(':') {
         Some(("go", url)) => Msg::Navigate(url.into()),
+        Some(("open", url)) => Msg::OpenNew(url.into()),
         Some(("tab", i)) => Msg::Switch(i.parse().ok()?),
         Some(("close", i)) => Msg::CloseAt(i.parse().ok()?),
         Some(("q", text)) => Msg::Query(text.into()),
@@ -379,6 +389,10 @@ fn parse_ipc(body: &str) -> Option<Msg> {
 const ADBLOCK_OFF: &str = "Désactiver le bloqueur sur ce site";
 const ADBLOCK_ON: &str = "Réactiver le bloqueur sur ce site";
 
+/// Libellés de l'item des favoris selon la page.
+const BOOKMARK_ADD: &str = "Ajouter aux favoris";
+const BOOKMARK_REMOVE: &str = "Retirer des favoris";
+
 /// Libellé d'une action dans le menu.
 fn action_label(a: Action) -> String {
     match a {
@@ -399,6 +413,7 @@ fn action_label(a: Action) -> String {
         Action::ZoomOut => "Zoom arrière",
         Action::ZoomReset => "Taille réelle",
         Action::OpenMenu => "Ouvrir le menu",
+        Action::ToggleBookmark => BOOKMARK_ADD,
     }
     .into()
 }
@@ -466,7 +481,8 @@ impl Menus {
             &[&item(Action::Reload), &sep(), &item(Action::ZoomIn), &item(Action::ZoomOut), &item(Action::ZoomReset)],
         )
         .expect("menu Présentation");
-        let nav = Submenu::with_items("Navigation", true, &[&item(Action::Back), &item(Action::Forward)]).expect("menu Navigation");
+        let nav = Submenu::with_items("Navigation", true, &[&item(Action::Back), &item(Action::Forward), &sep(), &item(Action::ToggleBookmark)])
+            .expect("menu Navigation");
         let tabs = Submenu::with_items("Onglets", true, &[&item(Action::NextTab), &item(Action::PreviousTab), &sep()])
             .expect("menu Onglets");
         for n in 1..=9 {
@@ -693,11 +709,30 @@ fn display_url(url: &str) -> String {
 /// - « search » : texte tapé, info = nom du moteur ; cible = URL de recherche.
 /// - « tab » et « hist » : URL sans schéma ni « www. », info = titre ; cible = indice de
 ///   l'onglet (tab) ou URL (hist).
+/// - « mark » : nom du favori, info = domaine ; cible = URL.
 type Suggestion = (&'static str, String, String, String);
 
+/// Favoris proposés au plus dans les suggestions.
+const MAX_BOOKMARK_SUGGESTIONS: usize = 3;
+
+/// Lignes « mark » d'une liste de favoris (liste de la page vide).
+fn bookmark_rows<'a>(marks: impl Iterator<Item = &'a Bookmark>) -> Vec<Suggestion> {
+    marks.map(|b| ("mark", b.name.clone(), bookmarks::host(&b.url).to_owned(), b.url.clone())).collect()
+}
+
 /// Suggestions pour le texte tapé : aller à l'adresse ou rechercher, puis les onglets
-/// ouverts qui correspondent, puis l'historique classé par pertinence.
-fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &History, now: u64, max: usize) -> Vec<Suggestion> {
+/// ouverts qui correspondent, puis les favoris, puis l'historique classé par pertinence.
+#[allow(clippy::too_many_arguments)]
+fn suggestions(
+    text: &str,
+    search: &str,
+    tabs: &[Tab],
+    active: usize,
+    marks: &[Bookmark],
+    history: &History,
+    now: u64,
+    max: usize,
+) -> Vec<Suggestion> {
     let text = text.trim();
     let mut out: Vec<Suggestion> = Vec::new();
     if text.is_empty() {
@@ -725,6 +760,14 @@ fn suggestions(text: &str, search: &str, tabs: &[Tab], active: usize, history: &
     }
 
     out.truncate(max);
+    let mark_room = MAX_BOOKMARK_SUGGESTIONS.min(max.saturating_sub(out.len()));
+    let found_marks = marks.iter().filter(|b| {
+        let hay = format!("{}\n{}", b.name.to_lowercase(), b.url.to_lowercase());
+        !open.contains(&b.url.as_str()) && words.iter().all(|w| hay.contains(w.as_str()))
+    });
+    let found_marks: Vec<&Bookmark> = found_marks.take(mark_room).collect();
+    open.extend(found_marks.iter().map(|b| b.url.as_str()));
+    out.extend(bookmark_rows(found_marks.into_iter()));
     let room = max.saturating_sub(out.len());
     let found = history.search(text, room + open.len(), now);
     for e in found.into_iter().filter(|e| !open.contains(&e.url.as_str())).take(room) {
@@ -1151,6 +1194,7 @@ struct App {
     /// Date de modification de config.txt à la dernière lecture.
     config_mtime: Option<SystemTime>,
     history: History,
+    bookmarks: Bookmarks,
     menus: Menus,
     next_check: Instant,
     flush_at: Option<Instant>,
@@ -1191,11 +1235,61 @@ impl App {
         }
     }
 
-    /// Item « bloqueur sur ce site » du menu, d'après l'onglet actif de la fenêtre au premier plan.
+    /// Items « bloqueur sur ce site » et favoris du menu, d'après l'onglet actif de la fenêtre
+    /// au premier plan.
     fn sync_menu(&self) {
-        if let (Some(w), Some(item)) = (self.target(None).map(|i| &self.wins[i]), self.menus.item(Action::ToggleAdblockSite)) {
-            sync_adblock_item(item, &self.shared.blocker, &w.tabs[w.active].url, w.temp());
+        let Some(w) = self.target(None).map(|i| &self.wins[i]) else { return };
+        let url = &w.tabs[w.active].url;
+        if let Some(item) = self.menus.item(Action::ToggleAdblockSite) {
+            sync_adblock_item(item, &self.shared.blocker, url, w.temp());
         }
+        if let Some(item) = self.menus.item(Action::ToggleBookmark) {
+            item.set_text(if self.bookmarks.position(url).is_some() { BOOKMARK_REMOVE } else { BOOKMARK_ADD });
+            item.set_enabled(bookmarkable(url));
+        }
+    }
+
+    /// Appel `bookmarks(favoris, affichés)` : liste de la page vide dans la barre.
+    fn bookmarks_js(&self) -> String {
+        let rows: Vec<String> = bookmark_rows(self.bookmarks.items.iter())
+            .iter()
+            .map(|(_, name, host, url)| format!("[{},{},{}]", js_str(name), js_str(host), js_str(url)))
+            .collect();
+        format!("bookmarks([{}],{})", rows.join(","), self.cfg.show_bookmarks)
+    }
+
+    /// Favoris changés : barres, page de réglages et menu natif à jour.
+    fn push_bookmarks(&self) {
+        let js = self.bookmarks_js();
+        for w in &self.wins {
+            let _ = w.bar.evaluate_script(&js);
+        }
+        self.send_settings();
+        self.sync_menu();
+    }
+
+    /// bookmarks.txt modifié à la main : relu.
+    fn reload_bookmarks(&mut self) {
+        if self.bookmarks.changed() {
+            self.bookmarks.reload();
+            self.push_bookmarks();
+        }
+    }
+
+    /// ⌘D : ajoute la page de l'onglet actif aux favoris, ou l'en retire.
+    fn toggle_bookmark(&mut self, t: usize) {
+        let w = &self.wins[t];
+        let tab = &w.tabs[w.active];
+        let text = if !bookmarkable(&tab.url) {
+            "Pas de favori pour cette page".to_owned()
+        } else if w.private.is_some() {
+            "Fenêtre privée : favoris non modifiés".to_owned()
+        } else {
+            let (b, added) = self.bookmarks.toggle(&tab.url, &tab.title);
+            format!("{} : {}", if added { "Ajouté aux favoris" } else { "Retiré des favoris" }, b.name)
+        };
+        self.wins[t].notice(&text, false);
+        self.push_bookmarks();
     }
 
     /// Déchargement : drop des webviews inactifs, on ne garde que l'URL et le titre.
@@ -1234,6 +1328,7 @@ impl App {
             entries: self.history.len(),
             unload_min: self.cfg.unload_after,
             allowed: self.shared.blocker.allowed(),
+            bookmarks: &self.bookmarks.items,
         };
         for w in &self.wins {
             send_settings(&w.tabs, &state);
@@ -1243,6 +1338,7 @@ impl App {
     /// Relit config.txt et applique la configuration. `notify` : confirme dans la barre.
     /// Les valeurs invalides sont signalées (terminal et barre) et gardent leur valeur actuelle.
     fn reload_config(&mut self, notify: bool) {
+        self.reload_bookmarks();
         let (text, mtime) = read_config(self.config_path.as_deref());
         self.config_mtime = mtime;
         let (cfg, warnings) = Config::parse(&text, &self.cfg);
@@ -1300,6 +1396,9 @@ impl App {
         }
         if c.keybinds != old.keybinds {
             self.menus.apply_keybinds(c);
+        }
+        if c.show_bookmarks != old.show_bookmarks {
+            self.push_bookmarks();
         }
         self.send_settings();
         self.render_all();
@@ -1365,6 +1464,18 @@ impl App {
                 }
             }
             Setting::ReloadConfig => self.reload_config(true),
+            Setting::BookmarkRename(i, name) => {
+                self.bookmarks.rename(i, &name);
+                self.push_bookmarks();
+            }
+            Setting::BookmarkRemove(i) => {
+                self.bookmarks.remove(i);
+                self.push_bookmarks();
+            }
+            Setting::BookmarkMove(i, up) => {
+                self.bookmarks.move_by(i, up);
+                self.push_bookmarks();
+            }
         }
     }
 
@@ -1382,6 +1493,7 @@ impl App {
             Action::ToggleAdblockSite,
             Action::OpenSettings,
             Action::ReloadConfig,
+            Action::ToggleBookmark,
         ]
         .iter()
         .map(|a| {
@@ -1390,7 +1502,7 @@ impl App {
         })
         .collect();
         format!(
-            "menu({{keys:{{{}}},zoom:{},adblock:{},site:{},engines:[{}],search:{},history:{},theme:{},private:{}}},{keyboard})",
+            "menu({{keys:{{{}}},zoom:{},adblock:{},site:{},engines:[{}],search:{},history:{},theme:{},private:{},bookmarkable:{},bookmarked:{}}},{keyboard})",
             keys.join(","),
             (tab.zoom * 100.0).round(),
             blocker.active() && adblock::host(&tab.url).is_some(),
@@ -1400,6 +1512,8 @@ impl App {
             self.cfg.history,
             js_str(self.cfg.theme.name()),
             w.private.is_some(),
+            bookmarkable(&tab.url),
+            self.bookmarks.position(&tab.url).is_some(),
         )
     }
 
@@ -1440,6 +1554,7 @@ impl App {
                 }
             }
             Action::NewPrivateWindow => self.want_private += 1,
+            Action::ToggleBookmark => self.toggle_bookmark(t),
             Action::OpenMenu => {
                 let bar = &self.wins[t].bar;
                 let _ = bar.focus();
@@ -1471,6 +1586,7 @@ impl App {
                 return;
             }
             Msg::BarReady => {
+                let marks = self.bookmarks_js();
                 let w = &mut self.wins[t];
                 let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
                 w.relayout(self.cfg.bar_height); // hauteur de la fenêtre pour la barre
@@ -1481,6 +1597,7 @@ impl App {
                     let _ = w.bar.focus();
                     let _ = w.bar.evaluate_script("edit('')");
                 }
+                let _ = w.bar.evaluate_script(&marks);
                 if let Some(text) = self.pending_notice.take() {
                     w.notice(&text, true);
                 }
@@ -1496,7 +1613,8 @@ impl App {
             Msg::Query(text) => {
                 let w = &self.wins[t];
                 let now = history::now();
-                let rows = suggestions(&text, self.search(), &w.tabs, w.active, &self.history, now, self.cfg.suggestions_max);
+                let marks = &self.bookmarks.items;
+                let rows = suggestions(&text, self.search(), &w.tabs, w.active, marks, &self.history, now, self.cfg.suggestions_max);
                 let completion = inline_completion(&text, &w.tabs, &self.history, now);
                 let _ = w.bar.evaluate_script(&suggest_js(&text, &rows, completion.as_deref()));
                 return;
@@ -1560,6 +1678,10 @@ impl App {
             Msg::NewTab => {
                 let (id, home) = (self.new_id(), self.cfg.homepage.clone());
                 self.wins[t].open(&self.shared, id, &home);
+            }
+            Msg::OpenNew(input) => {
+                let (id, url) = (self.new_id(), normalize(&input, self.search()));
+                self.wins[t].open(&self.shared, id, &url);
             }
             Msg::OpenTab(from, url) => {
                 if let Some((w, _)) = self.find_tab(from) {
@@ -1681,6 +1803,7 @@ fn main() -> wry::Result<()> {
         config_path,
         config_mtime,
         history: History::load(data_dir().map(|d| d.join("history.txt"))),
+        bookmarks: Bookmarks::load(config_dir.as_ref().map(|d| d.join("bookmarks.txt"))),
         menus,
         next_check: Instant::now() + UNLOAD_CHECK,
         flush_at: None,
@@ -1728,9 +1851,11 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 app.focused = Some(window_id);
                 app.sync_menu();
-                // Rechargement à chaud : config.txt modifié pendant qu'on était ailleurs.
+                // Rechargement à chaud : config.txt ou bookmarks.txt modifié pendant qu'on était ailleurs.
                 if app.config_changed() {
                     app.reload_config(true);
+                } else {
+                    app.reload_bookmarks();
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } => {
@@ -1878,7 +2003,7 @@ tab-align = center", &Config::default());
 
     #[test]
     fn suggestion_order() {
-        use super::{History, Tab, suggest_js, suggestions};
+        use super::{Bookmark, History, Tab, suggest_js, suggestions};
         let tab = |url: &str, title: &str| Tab {
             id: 0,
             view: None,
@@ -1902,7 +2027,7 @@ tab-align = center", &Config::default());
         let google = "https://www.google.com/search?q={q}";
 
         // Recherche : en premier, puis l'onglet ouvert (pas l'actif), puis l'historique sans doublon.
-        let rows = suggestions("monde", google, &tabs, 1, &h, now, 8);
+        let rows = suggestions("monde", google, &tabs, 1, &[], &h, now, 8);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0, "search");
         assert_eq!((rows[0].1.as_str(), rows[0].2.as_str()), ("monde", "Google"));
@@ -1911,13 +2036,25 @@ tab-align = center", &Config::default());
         assert!(rows[2..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/"));
 
         // Adresse : « Aller à » en premier, la recherche reste proposée.
-        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &h, now, 8);
+        let rows = suggestions(" lemonde.fr ", google, &tabs, 0, &[], &h, now, 8);
         assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].3.as_str()), ("go", "lemonde.fr", "https://lemonde.fr"));
         assert_eq!((rows[1].0, rows[1].3.as_str()), ("search", "https://www.google.com/search?q=lemonde.fr"));
-        assert!(suggestions("  ", google, &tabs, 0, &h, now, 8).is_empty());
+        assert!(suggestions("  ", google, &tabs, 0, &[], &h, now, 8).is_empty());
         // suggestions-max : la recherche d'abord, puis au plus ce nombre de lignes.
-        assert_eq!(suggestions("monde", google, &tabs, 1, &h, now, 3).len(), 3);
-        assert_eq!(suggestions("monde", google, &tabs, 1, &h, now, 1)[0].0, "search");
+        assert_eq!(suggestions("monde", google, &tabs, 1, &[], &h, now, 3).len(), 3);
+        assert_eq!(suggestions("monde", google, &tabs, 1, &[], &h, now, 1)[0].0, "search");
+
+        // Favoris : après les onglets, avant l'historique, sans doublon dans l'historique.
+        let marks = [
+            Bookmark { name: "International".into(), url: "https://www.lemonde.fr/international/".into() },
+            Bookmark { name: "Onglet déjà ouvert".into(), url: "https://news.example/".into() },
+            Bookmark { name: "Autre".into(), url: "https://autre.example/".into() },
+        ];
+        let rows = suggestions("monde", google, &tabs, 0, &marks, &h, now, 8);
+        let kinds: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(&kinds[..3], ["search", "tab", "mark"]);
+        assert_eq!((rows[2].1.as_str(), rows[2].2.as_str()), ("International", "lemonde.fr"));
+        assert!(rows[3..].iter().all(|r| r.0 == "hist" && r.3 != "https://www.lemonde.fr/international/"));
 
         // Complétion en ligne : historique d'abord, sinon onglet ouvert ; rien pour une recherche.
         assert_eq!(super::inline_completion("lem", &tabs, &h, now).as_deref(), Some("onde.fr"));
