@@ -3,6 +3,24 @@
 Navigateur ultra-léger en Rust (tao + wry), qui s'appuie sur le moteur web du système
 (WebKit sur macOS et Linux, WebView2 sur Windows).
 
+## Installation
+
+Les fichiers sont sur la page [Releases](https://github.com/latifcodess/plume/releases).
+
+**macOS** (11 ou plus récent, Apple Silicon et Intel) : ouvrir `Plume-<version>-macos.dmg` et
+glisser Plume dans Applications. Plume n'est pas signé avec un certificat Apple Developer ni
+notarisé : au premier lancement, macOS le bloque. Deux façons de l'autoriser :
+
+- lancer Plume une première fois (macOS refuse), puis **Réglages Système › Confidentialité et
+  sécurité**, en bas : « Ouvrir quand même », et confirmer ;
+- ou, dans le Terminal : `xattr -dr com.apple.quarantine /Applications/Plume.app`
+
+**Windows** (10 ou 11, x64) : dézipper `Plume-<version>-windows-x64.zip` et lancer `plume.exe`.
+Plume a besoin de WebView2, déjà présent sur Windows 10 et 11. SmartScreen peut avertir au premier
+lancement (exécutable non signé) : « Informations complémentaires › Exécuter quand même ».
+
+**Linux** : bientôt.
+
 ## Configuration
 
 Plume se règle avec un fichier texte, `config.txt`, à la manière de Ghostty :
