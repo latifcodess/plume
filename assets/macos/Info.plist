@@ -14,10 +14,11 @@
 	<string>plume</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- @VERSION@ : remplacé par la version de Cargo.toml à l'empaquetage (scripts/package-macos) -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>@VERSION@</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.0</string>
+	<string>@VERSION@</string>
 	<!-- macOS < 26 : Contents/Resources/plume.icns -->
 	<key>CFBundleIconFile</key>
 	<string>plume</string>

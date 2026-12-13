@@ -475,7 +475,7 @@ autres fichiers sont générés et le script le signale.
 
 ### Plume.app (macOS)
 
-`assets/macos/Info.plist` déclare les deux icônes : `CFBundleIconFile` (`plume.icns`, macOS < 26)
+`assets/macos/Info.plist` (sa version, `@VERSION@`, vient de `Cargo.toml`) déclare les deux icônes : `CFBundleIconFile` (`plume.icns`, macOS < 26)
 et `CFBundleIconName` (`plume` dans `Assets.car`, macOS 26+, qui suit l'apparence claire ou
 sombre). Pour assembler l'application :
 
@@ -483,7 +483,8 @@ sombre). Pour assembler l'application :
 cargo build --release
 mkdir -p Plume.app/Contents/MacOS Plume.app/Contents/Resources
 cp target/release/plume Plume.app/Contents/MacOS/
-cp assets/macos/Info.plist Plume.app/Contents/
+sed "s/@VERSION@/$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)/g" \
+  assets/macos/Info.plist > Plume.app/Contents/Info.plist   # version de Cargo.toml
 cp assets/icon/out/plume.icns assets/icon/out/Assets.car Plume.app/Contents/Resources/
 codesign --force --deep --sign - Plume.app   # signature ad hoc du bundle, pour ce Mac
 ```
