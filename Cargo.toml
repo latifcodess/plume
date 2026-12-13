@@ -27,7 +27,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 # Barre au premier plan pendant la saisie (SetWindowPos) : même crate que wry.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# Win32_System_Console : AttachConsole, pour --show-default-config sans fenêtre de console.
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 # Événement HistoryChanged (flèches précédent/suivant après pushState) : même version que wry.
 webview2-com = "0.39"
 

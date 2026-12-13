@@ -490,6 +490,19 @@ Le script compile un binaire universel (Apple Silicon et Intel, `lipo` ; cibles
 `hdiutil` : `Plume.app`, un raccourci vers Applications, `LICENSE`, `NOTICE` et, s'il existe,
 `THIRD_PARTY_LICENSES` (généré par la CI).
 
+### plume.exe (Windows)
+
+`build.rs` intègre `plume.ico` dans `plume.exe` : il écrit un fichier de ressources compilé
+(`plume.res`, icône `RT_GROUP_ICON` 1) que l'éditeur de liens MSVC ajoute à l'exécutable, sans
+`rc.exe` ni dépendance de build. En release, Plume est une application graphique (pas de fenêtre de
+console) ; `plume.exe --show-default-config` écrit dans la console qui l'a lancé. Pour l'archive :
+
+```powershell
+scripts/package-windows.ps1   # → dist/Plume-<version>-windows-x64.zip
+```
+
+Elle contient `plume.exe`, `LICENSE`, `NOTICE` et, s'il existe, `THIRD_PARTY_LICENSES`.
+
 Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
 `/usr/share/icons/hicolor/…`), et mettre `Icon=plume` dans le fichier `.desktop`.
 

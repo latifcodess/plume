@@ -1,3 +1,6 @@
+// Windows, builds de release : application graphique, sans fenêtre de console derrière Plume.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod adblock;
 mod bar;
 mod bookmarks;
@@ -514,6 +517,11 @@ impl App {
 
 fn main() -> wry::Result<()> {
     if std::env::args().any(|a| a == "--show-default-config") {
+        // Sans console propre (windows_subsystem) : écrit dans celle qui a lancé plume.exe.
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
         print!("{}", config::default_config_text());
         return Ok(());
     }
