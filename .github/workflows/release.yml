@@ -2,7 +2,8 @@
 # - licenses : THIRD_PARTY_LICENSES avec cargo-about (installé ici seulement, pas une dépendance) ;
 # - macos : scripts/package-macos → Plume-<version>-macos.dmg (universel, signé ad hoc) ;
 # - windows : scripts/package-windows.ps1 → Plume-<version>-windows-x64.zip ;
-# - release : release GitHub avec les deux fichiers et l'entrée du CHANGELOG.
+# - release : release GitHub en brouillon (à publier à la main) avec les deux fichiers et
+#   l'entrée du CHANGELOG.
 # Lancé à la main (workflow_dispatch), il construit tout mais ne publie rien : les fichiers
 # restent dans les artefacts du run. Les icônes sont versionnées : pas de make-icons ici.
 name: Release
@@ -108,4 +109,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Plume ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md \
-            --verify-tag
+            --verify-tag \
+            --draft
