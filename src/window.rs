@@ -548,6 +548,11 @@ impl DownloadPrefs {
             .map(str::to_owned)
             .unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_owned());
         let dir = downloads::target_dir(&self.dir.borrow());
+        // Autre dossier que celui où le moteur a cherché les doublons : son « (n) » ne vaut rien ici.
+        let name = match proposed.parent() {
+            Some(p) if p != dir => downloads::original_name(proposed).unwrap_or(name),
+            _ => name,
+        };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("plume: dossier de téléchargement {} : {e}", dir.display());
         }

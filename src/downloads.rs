@@ -161,6 +161,31 @@ pub fn unique(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf 
     })
 }
 
+/// Nom d'origine d'un chemin proposé par le moteur, avant son « (n) » anti-doublon. wry (et
+/// WebView2) vérifie les doublons dans le dossier Téléchargements du système et renomme
+/// « nom.ext » en « nom (1).ext », « nom (2).ext »… (wry coupe au premier point :
+/// « archive (1).tar.gz »). Ce renommage n'a de sens que pour ce dossier-là : ailleurs
+/// (download-dir), Plume repart du nom d'origine et vérifie lui-même les doublons. Le « (n) »
+/// n'est retiré que si tous les noms précédents existent bien dans le dossier proposé : sinon,
+/// c'était le vrai nom du fichier.
+pub fn original_name(proposed: &Path) -> Option<String> {
+    let dir = proposed.parent()?;
+    let name = proposed.file_name()?.to_str()?;
+    // Dernier « (n) » suivi de la fin ou d'un point.
+    let (open, n) = name.rmatch_indices(" (").find_map(|(i, _)| {
+        let rest = &name[i + 2..];
+        let close = rest.find(')')?;
+        let n: u32 = rest[..close].parse().ok().filter(|n| *n >= 1 && rest[..close].bytes().all(|b| b.is_ascii_digit()))?;
+        let after = &rest[close + 1..];
+        (after.is_empty() || after.starts_with('.')).then_some((i, n))
+    })?;
+    let close = open + name[open..].find(')')?;
+    let (base, ext) = (&name[..open], &name[close + 1..]);
+    let original = format!("{base}{ext}");
+    let taken = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+    (taken(dir.join(&original)) && (1..n).all(|k| taken(dir.join(format!("{base} ({k}){ext}"))))).then_some(original)
+}
+
 /// Dossier d'enregistrement : download-dir (« ~/ » = dossier personnel), sinon le dossier
 /// Téléchargements du système.
 pub fn target_dir(configured: &str) -> PathBuf {
@@ -318,6 +343,26 @@ mod tests {
         let long = format!("{}.pdf", "é".repeat(150));
         let s = sanitize(&long);
         assert!(s.len() <= 200 && s.ends_with(".pdf"), "{s}");
+    }
+
+    #[test]
+    fn original_names() {
+        let dir = std::env::temp_dir().join(format!("plume-dl-orig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Rien d'existant : « (2) » fait partie du vrai nom.
+        assert_eq!(original_name(&dir.join("photo (2).jpg")), None);
+        for f in ["a.tar.gz", "a (1).tar.gz", "LISEZMOI", "notes.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        assert_eq!(original_name(&dir.join("a (2).tar.gz")).as_deref(), Some("a.tar.gz"));
+        assert_eq!(original_name(&dir.join("a (1).tar.gz")).as_deref(), Some("a.tar.gz"));
+        assert_eq!(original_name(&dir.join("LISEZMOI (1)")).as_deref(), Some("LISEZMOI"));
+        // « (3) » alors que « (2) » n'existe pas : pas un renommage du moteur.
+        assert_eq!(original_name(&dir.join("a (3).tar.gz")), None);
+        assert_eq!(original_name(&dir.join("notes (x).txt")), None);
+        assert_eq!(original_name(&dir.join("notes.txt")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
