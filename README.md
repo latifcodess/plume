@@ -484,6 +484,7 @@ mkdir -p Plume.app/Contents/MacOS Plume.app/Contents/Resources
 cp target/release/plume Plume.app/Contents/MacOS/
 cp assets/macos/Info.plist Plume.app/Contents/
 cp assets/icon/out/plume.icns assets/icon/out/Assets.car Plume.app/Contents/Resources/
+codesign --force --deep --sign - Plume.app   # signature ad hoc du bundle, pour ce Mac
 ```
 
 Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
