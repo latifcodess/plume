@@ -524,6 +524,17 @@ Elle contient `plume.exe`, `LICENSE`, `NOTICE` et, s'il existe, `THIRD_PARTY_LIC
 Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
 `/usr/share/icons/hicolor/…`), et mettre `Icon=plume` dans le fichier `.desktop`.
 
+## Publier une release
+
+1. Mettre la version dans `Cargo.toml` et ajouter son entrée `## [x.y.z]` dans `CHANGELOG.md`.
+2. Pousser un tag `vx.y.z`. Le workflow `.github/workflows/release.yml` vérifie que le tag
+   correspond à `Cargo.toml` et au CHANGELOG, génère `THIRD_PARTY_LICENSES` (cargo-about, `about.toml`,
+   `about.hbs`), construit le `.dmg` (runner macOS, `scripts/package-macos`) et le `.zip` (runner
+   Windows, `scripts/package-windows.ps1`), puis crée la release GitHub avec l'entrée du CHANGELOG.
+
+Lancé à la main (onglet Actions › Release › Run workflow), le workflow construit tout sans rien
+publier : le `.dmg`, le `.zip` et `THIRD_PARTY_LICENSES` sont dans les artefacts du run.
+
 ## Licence
 
 Le code de Plume est sous licence MIT, © 2026 Latif Krasniqi (voir [`LICENSE`](LICENSE)). Les listes

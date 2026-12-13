@@ -1,0 +1,22 @@
+Plume — licences des dépendances tierces
+========================================
+
+Plume est distribué sous licence MIT (voir LICENSE). Ce fichier, généré par cargo-about,
+reproduit les licences des bibliothèques Rust incluses dans les exécutables publiés.
+Les listes de blocage (src/adblock/) sont décrites dans NOTICE.
+
+Licences utilisées :
+{{#each overview}}
+- {{name}} ({{id}}) : {{count}} bibliothèque(s)
+{{/each}}
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{name}} ({{id}})
+Utilisée par :
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} — {{crate.repository}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

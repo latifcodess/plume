@@ -1,0 +1,111 @@
+# Release de Plume : déclenchée par un tag v* (ex. v0.1.0).
+# - licenses : THIRD_PARTY_LICENSES avec cargo-about (installé ici seulement, pas une dépendance) ;
+# - macos : scripts/package-macos → Plume-<version>-macos.dmg (universel, signé ad hoc) ;
+# - windows : scripts/package-windows.ps1 → Plume-<version>-windows-x64.zip ;
+# - release : release GitHub avec les deux fichiers et l'entrée du CHANGELOG.
+# Lancé à la main (workflow_dispatch), il construit tout mais ne publie rien : les fichiers
+# restent dans les artefacts du run. Les icônes sont versionnées : pas de make-icons ici.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier que le tag correspond à Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, mais Cargo.toml est en $version"
+            exit 1
+          fi
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::Pas d'entrée $version dans CHANGELOG.md"; exit 1; }
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: THIRD_PARTY_LICENSES
+        run: cargo about generate about.hbs --output-file THIRD_PARTY_LICENSES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: THIRD_PARTY_LICENSES
+          if-no-files-found: error
+
+  macos:
+    needs: licenses
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+      - name: Plume.app et .dmg
+        run: scripts/package-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: licenses
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+      - name: plume.exe et .zip
+        shell: pwsh
+        run: scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Notes de version (entrée du CHANGELOG)
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+          cat notes.md
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Plume ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            --verify-tag

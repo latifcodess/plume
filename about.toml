@@ -1,0 +1,24 @@
+# cargo-about (CI seulement, voir .github/workflows/release.yml) : génère THIRD_PARTY_LICENSES,
+# chaque dépendance de Plume avec le texte de sa licence. Une licence absente de cette liste
+# fait échouer la génération : à examiner avant de l'ajouter.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    # option-ext (via dirs) : utilisée sans modification, voir NOTICE.
+    "MPL-2.0",
+]
+# Plateformes publiées : macOS (les deux architectures) et Windows x64.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true
