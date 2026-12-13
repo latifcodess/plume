@@ -1,0 +1,47 @@
+# Changelog
+
+Les changements notables de Plume. Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) ;
+versions selon [Semantic Versioning](https://semver.org/lang/fr/).
+
+## [0.1.0] - 2026-12-13
+
+Première version publique : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du
+système (WebKit sur macOS, WebView2 sur Windows).
+
+### Navigation
+- Barre unique et compacte : onglets sans fond, trait sous l'onglet actif, champ d'adresse qui
+  remplace les onglets pendant la saisie, boutons précédent et suivant.
+- Onglets inactifs déchargés après quelques minutes (`unload-after`) et rechargés au retour.
+- Suggestions pendant la saisie : recherche ou adresse, onglets ouverts, favoris, historique ;
+  complétion en ligne du domaine le plus visité.
+- Raccourcis de recherche (`search-shortcut`, ex. « yt chat ») et choix du moteur.
+- Zoom par onglet, zoom par défaut et zoom mémorisé par site (options).
+- Fenêtres privées : barre teintée, rien n'est écrit sur le disque.
+
+### Favoris et historique
+- Favoris (`bookmarks.txt`) affichés sur la page vide, ⌘D pour ajouter ou retirer une page.
+- Page `plume://history` (⌘Y) : visites par jour, recherche, suppression d'une page, d'une
+  sélection, d'un site ou d'une période.
+
+### Personnalisation
+- Configuration en texte (`config.txt`), à la manière de Ghostty, rechargée à chaud ; page de
+  Réglages qui modifie le même fichier ; `plume --show-default-config`.
+- Thèmes de couleurs (`plume`, `graphite`, `sepia`, `ink`, ou fichiers du dossier `themes/`), un par
+  apparence claire et sombre.
+- Couleurs, opacités, formes, police, animations, comportement des onglets et des suggestions,
+  taille de fenêtre, user-agent réglables ; CSS de l'interface (`ui-css`).
+- Raccourcis clavier configurables (`keybind`) et menu ⋯.
+
+### Confidentialité
+- Bloqueur de pubs et de traqueurs (macOS), d'après EasyList, EasyPrivacy et Liste FR ;
+  exceptions par site (⇧⌘B).
+- Historique désactivable et effaçable à la fermeture (`clear-history-on-exit`).
+- Pages internes `plume://` inaccessibles depuis les sites.
+
+### Distribution
+- Icône claire et sombre (macOS 26+), `plume.icns`, `plume.ico` intégré à `plume.exe`.
+- `Plume-0.1.0-macos.dmg` (Apple Silicon et Intel, signé ad hoc) et
+  `Plume-0.1.0-windows-x64.zip`, avec `LICENSE`, `NOTICE` et `THIRD_PARTY_LICENSES`.
+- Code sous licence MIT ; listes de blocage sous CC BY-SA 3.0.
+
+[0.1.0]: https://github.com/latifcodess/plume/releases/tag/v0.1.0
