@@ -230,6 +230,13 @@ search-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}
 | `default-zoom` | Zoom des pages, en % (30 à 300). | `100` |
 | `remember-zoom` | Mémoriser le zoom choisi pour chaque site (true ou false). | `false` |
 
+### Téléchargements
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `download-dir` | Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système. | vide |
+| `download-ask` | Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows). | `false` |
+
 ### Confidentialité
 
 | Clé | Description | Défaut |

@@ -5,6 +5,7 @@ mod adblock;
 mod bar;
 mod bookmarks;
 mod config;
+mod downloads;
 mod guard;
 mod history;
 mod history_page;
@@ -17,7 +18,7 @@ mod style;
 mod watch;
 mod window;
 
-use std::{cell::{Cell, RefCell}, path::PathBuf, time::{Duration, Instant, SystemTime}};
+use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc, time::{Duration, Instant, SystemTime}};
 
 use muda::MenuEvent;
 use tao::{
@@ -40,7 +41,7 @@ use crate::{
         set_pages, warnings_notice, watched_files, write_geometry,
     },
     private::Private,
-    window::{Shared, TabPrefs, Win, bar_bounds, create_window, load, logical_size, raise, tabs_to_unload, title_bar_double_click, zoom_step},
+    window::{DownloadPrefs, Shared, TabPrefs, Win, bar_bounds, create_window, load, logical_size, raise, tabs_to_unload, title_bar_double_click, zoom_step},
 };
 
 /// Pages locales. Sous Windows, wry les sert en http://plume.<nom>/ (réécriture de with_url) :
@@ -97,6 +98,10 @@ enum Msg {
     /// Menu fermé au clavier : le focus revient à la page.
     FocusPage,
     About,
+    /// Téléchargement lancé par l'onglet `id` : URL et fichier choisi.
+    DownloadStarted(u32, String, PathBuf),
+    /// Téléchargement terminé : URL, fichier (absent en cas d'échec), réussite.
+    DownloadDone(String, Option<PathBuf>, bool),
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -145,6 +150,20 @@ struct App {
     geometry: Option<(f64, f64, f64, f64)>,
     /// La dernière fenêtre a été fermée (last-tab-close = close-window) : quitter.
     quit: bool,
+    /// Téléchargements terminés (downloads.txt).
+    downloads: downloads::Downloads,
+    /// Téléchargements en cours, dans l'ordre de lancement.
+    active_downloads: Vec<ActiveDownload>,
+}
+
+/// Téléchargement en cours : de quoi le retrouver à la fin (wry ne donne que l'URL et le fichier).
+struct ActiveDownload {
+    url: String,
+    path: PathBuf,
+    /// Domaine de la page qui l'a lancé.
+    origin: String,
+    /// Lancé depuis une fenêtre privée : rien n'est noté dans la liste.
+    private: bool,
 }
 
 impl App {
@@ -232,6 +251,39 @@ impl App {
         } else {
             self.history.flush();
         }
+    }
+
+    /// Fin d'un téléchargement : quarantaine (macOS), liste (sauf fenêtre privée).
+    fn download_done(&mut self, url: &str, path: Option<PathBuf>, ok: bool) {
+        // Retrouvé par son fichier, sinon (échec sans fichier) par son URL.
+        let i = self
+            .active_downloads
+            .iter()
+            .position(|d| path.as_ref() == Some(&d.path))
+            .or_else(|| self.active_downloads.iter().position(|d| d.url == url));
+        let active = i.map(|i| self.active_downloads.remove(i));
+        let path = path.or_else(|| active.as_ref().map(|d| d.path.clone()));
+        if let Some(p) = &path {
+            self.shared.downloads.pending.borrow_mut().retain(|(_, q)| q != p);
+        }
+        let (Some(path), true) = (path, ok) else {
+            eprintln!("plume: échec du téléchargement de {url}");
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if let Err(e) = downloads::ensure_quarantine(&path) {
+            eprintln!("plume: attribut de quarantaine impossible sur {} : {e}", path.display());
+        }
+        if active.as_ref().is_some_and(|d| d.private) {
+            return; // fenêtre privée : fichier gardé, rien dans la liste
+        }
+        self.downloads.add(downloads::Download {
+            time: history::now(),
+            size: std::fs::metadata(&path).map_or(0, |m| m.len()),
+            origin: active.map(|d| d.origin).unwrap_or_default(),
+            url: downloads::stored_url(url),
+            path: path.to_string_lossy().into_owned(),
+        });
     }
 
     fn unload_idle(&mut self, now: Instant) {
@@ -494,6 +546,24 @@ impl App {
                     }
                 }
             }
+            Msg::DownloadStarted(id, url, path) => {
+                let found = self.find_tab(id);
+                let win = found.map(|(w, _)| &self.wins[w]);
+                let page = found.map(|(w, i)| self.wins[w].tabs[i].url.as_str()).unwrap_or("");
+                let origin = adblock::host(page).or_else(|| adblock::host(url.trim_start_matches("blob:"))).unwrap_or_default();
+                let origin = origin.strip_prefix("www.").unwrap_or(&origin).to_owned();
+                self.active_downloads.push(ActiveDownload {
+                    url,
+                    path,
+                    origin,
+                    private: win.is_some_and(|w| w.private.is_some()),
+                });
+                return;
+            }
+            Msg::DownloadDone(url, path, ok) => {
+                self.download_done(&url, path, ok);
+                return;
+            }
             Msg::Title(id, title) => {
                 if let Some((w, i)) = self.find_tab(id) {
                     let private = self.wins[w].private.is_some();
@@ -542,7 +612,10 @@ fn main() -> wry::Result<()> {
         theme: Cell::new(cfg.theme),
         prefs: Cell::new(TabPrefs::of(&cfg)),
         user_agent: RefCell::new(cfg.user_agent.clone()),
+        downloads: Rc::new(DownloadPrefs::default()),
     };
+    shared.downloads.dir.replace(cfg.download_dir.clone());
+    shared.downloads.ask.set(cfg.download_ask);
     // remember-window : la première fenêtre reprend la taille de la dernière fermeture.
     let saved = cfg.remember_window.then(read_geometry).flatten();
     if let Some((_, _, w, h)) = saved {
@@ -572,6 +645,8 @@ fn main() -> wry::Result<()> {
         config_path,
         config_mtime,
         history: History::load(data_dir().map(|d| d.join("history.txt"))),
+        downloads: downloads::Downloads::load(data_dir().map(|d| d.join("downloads.txt"))),
+        active_downloads: Vec::new(),
         bookmarks: Bookmarks::load(config_dir.as_ref().map(|d| d.join("bookmarks.txt"))),
         menus,
         next_check: Instant::now() + UNLOAD_CHECK,

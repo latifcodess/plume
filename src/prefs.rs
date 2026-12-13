@@ -359,6 +359,8 @@ impl App {
         self.shared.theme.set(c.theme);
         self.shared.prefs.set(crate::window::TabPrefs::of(c));
         *self.shared.user_agent.borrow_mut() = c.user_agent.clone();
+        self.shared.downloads.dir.replace(c.download_dir.clone());
+        self.shared.downloads.ask.set(c.download_ask);
         let css = appearance_css(c);
         let pages_changed = set_pages(c);
         for w in &self.wins {

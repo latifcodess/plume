@@ -278,6 +278,10 @@ pub struct Config {
     pub user_agent: String,
     /// Fichier CSS de l'interface (ui-css), tel qu'écrit dans config.txt.
     pub ui_css: String,
+    /// Dossier des téléchargements (download-dir) ; vide = dossier Téléchargements du système.
+    pub download_dir: String,
+    /// Demander où enregistrer chaque téléchargement (boîte de dialogue du système).
+    pub download_ask: bool,
     pub light: Palette,
     pub dark: Palette,
     /// Vide = police du système.
@@ -340,6 +344,8 @@ impl Default for Config {
             clear_history_on_exit: false,
             user_agent: String::new(),
             ui_css: String::new(),
+            download_dir: String::new(),
+            download_ask: false,
             light: Palette::default(),
             dark: Palette::default(),
             font_family: String::new(),
@@ -428,6 +434,8 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Confidentialité", "private-accent", "#8a869c", "Teinte de la barre des fenêtres privées (#rrggbb)."),
     ("Confidentialité", "private-shortcut-enabled", "true", "Raccourci de new_private_window actif (true ou false)."),
     ("Confidentialité", "user-agent", "", "User-agent envoyé aux sites (nouveaux onglets) ; vide = celui du système."),
+    ("Téléchargements", "download-dir", "", "Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système."),
+    ("Téléchargements", "download-ask", "false", "Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows)."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
     ("CSS", "ui-css", "", "Fichier CSS chargé après le style de Plume (barre, suggestions, menu, pages internes) ; chemin absolu ou relatif au dossier de config.txt."),
 ];
@@ -435,7 +443,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
 /// Ordre des catégories de `--show-default-config` et du README.
 pub const GROUPS: &[&str] = &[
     "Thème", "Couleurs des éléments", "Opacités", "Police", "Barre", "Onglets", "Formes", "Animations",
-    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Confidentialité", "Performance", "CSS",
+    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Téléchargements", "Confidentialité", "Performance", "CSS",
 ];
 
 /// Toutes les clés documentées, par catégorie : (groupe, clé, défaut, commentaire).
@@ -644,6 +652,14 @@ impl Config {
                 }
                 self.user_agent = v.into();
             }
+            "download-dir" => {
+                let absolute = v.starts_with("~/") || std::path::Path::new(v).is_absolute();
+                if v.chars().any(char::is_control) || !(v.is_empty() || absolute) {
+                    return Err("chemin absolu ou commençant par ~/ attendu (vide = Téléchargements)".into());
+                }
+                self.download_dir = v.into();
+            }
+            "download-ask" => self.download_ask = parse_bool(v)?,
             "ui-css" => {
                 if v.chars().any(char::is_control) {
                     return Err("chemin de fichier attendu".into());
@@ -795,6 +811,8 @@ impl Config {
             "clear-history-on-exit" => self.clear_history_on_exit = prev.clear_history_on_exit,
             "user-agent" => self.user_agent = prev.user_agent.clone(),
             "ui-css" => self.ui_css = prev.ui_css.clone(),
+            "download-dir" => self.download_dir = prev.download_dir.clone(),
+            "download-ask" => self.download_ask = prev.download_ask,
             // search-shortcut : une ligne invalide est ignorée, les autres restent.
             "search-shortcut" => {}
             key => {

@@ -1,7 +1,7 @@
 //! Fenêtres et onglets : création des fenêtres et des webviews, disposition de la barre et
 //! des pages, affichage, déchargement et zoom des onglets.
 
-use std::{borrow::Cow, cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
+use std::{borrow::Cow, cell::{Cell, RefCell}, path::{Path, PathBuf}, rc::Rc, time::{Duration, Instant}};
 
 use muda::Menu;
 #[cfg(target_os = "macos")]
@@ -23,6 +23,7 @@ use crate::{
     Proxy,
     adblock::{Blocker, Temp},
     bar::{js_str, parse_ipc, render},
+    downloads,
     config::{Action, CloseSelect, Config, ThemePref},
     guard::{self, Guard, Trust},
     local_page,
@@ -188,6 +189,23 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 }
                 PageLoadEvent::Finished => Msg::Loaded(id, url),
             }));
+        })
+        // Téléchargements : fichier choisi ici (dossier, nom sûr et unique), fin signalée à l'app.
+        .with_download_started_handler({
+            let (prefs, proxy) = (app.downloads.clone(), proxy.clone());
+            move |url, path| {
+                let Some(dest) = prefs.destination(&url, path) else { return false };
+                prefs.pending.borrow_mut().push((url.clone(), dest.clone()));
+                *path = dest.clone();
+                let _ = proxy.send_event(Ev(None, Msg::DownloadStarted(id, url, dest)));
+                true
+            }
+        })
+        .with_download_completed_handler({
+            let proxy = proxy.clone();
+            move |url, path, ok| {
+                let _ = proxy.send_event(Ev(None, Msg::DownloadDone(url, path, ok)));
+            }
         })
         .with_document_title_changed_handler(move |title| {
             let _ = pt.send_event(Ev(None, Msg::Title(id, title)));
@@ -497,6 +515,40 @@ pub(crate) struct Shared {
     pub(crate) prefs: Cell<TabPrefs>,
     /// User-agent des nouveaux onglets (vide = celui du système).
     pub(crate) user_agent: RefCell<String>,
+    /// Réglages et chemins des téléchargements, lus par les gestionnaires de wry.
+    pub(crate) downloads: Rc<DownloadPrefs>,
+}
+
+/// Téléchargements : dossier et question (config.txt), chemins promis aux téléchargements en
+/// cours (URL, fichier), pour ne jamais en donner deux fois le même.
+#[derive(Default)]
+pub(crate) struct DownloadPrefs {
+    pub(crate) dir: RefCell<String>,
+    pub(crate) ask: Cell<bool>,
+    pub(crate) pending: RefCell<Vec<(String, PathBuf)>>,
+}
+
+impl DownloadPrefs {
+    /// Choisit le fichier d'un téléchargement : nom nettoyé et unique dans le dossier de la
+    /// config, ou celui choisi dans la boîte de dialogue (download-ask). `None` = refusé.
+    fn destination(&self, url: &str, proposed: &Path) -> Option<PathBuf> {
+        let name = proposed
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_owned());
+        let dir = downloads::target_dir(&self.dir.borrow());
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("plume: dossier de téléchargement {} : {e}", dir.display());
+        }
+        let pending = self.pending.borrow();
+        let dest = downloads::unique(&dir, &downloads::sanitize(&name), |p| pending.iter().any(|(_, q)| q == p));
+        drop(pending);
+        if self.ask.get() {
+            return downloads::save_dialog(&dir, &dest);
+        }
+        Some(dest)
+    }
 }
 
 /// Réglages de config.txt utiles à la création et à la fermeture des onglets.

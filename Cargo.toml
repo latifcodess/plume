@@ -21,14 +21,16 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSString", "NSURL", "NSUserDefaults"] }
 # Barre au premier plan pendant la saisie (NSView) et double-clic sur la barre (NSWindow) :
 # déjà tiré par wry et muda.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+# NSSavePanel, NSPanel, NSApplication : boîte de dialogue « Enregistrer » (download-ask).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 # Fenêtres privées : un magasin de données non persistant partagé par les onglets d'une fenêtre.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 # Barre au premier plan pendant la saisie (SetWindowPos) : même crate que wry.
 [target.'cfg(target_os = "windows")'.dependencies]
 # Win32_System_Console : AttachConsole, pour --show-default-config sans fenêtre de console.
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+# Win32_UI_Controls_Dialogs : GetSaveFileNameW, boîte de dialogue « Enregistrer » (download-ask).
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 # Événement HistoryChanged (flèches précédent/suivant après pushState) : même version que wry.
 webview2-com = "0.39"
 

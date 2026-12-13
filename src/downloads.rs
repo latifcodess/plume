@@ -1,0 +1,290 @@
+//! Téléchargements : nom de fichier sûr et unique, attribut de quarantaine (macOS), liste des
+//! téléchargements terminés (downloads.txt) et page plume://downloads (messages IPC, état).
+//!
+//! wry ne donne que le début (URL, chemin proposé, accepter ou refuser) et la fin (chemin,
+//! réussite) : pas de progression, pas de taille annoncée, pas d'annulation en cours de route.
+
+use std::path::{Path, PathBuf};
+
+/// Nombre maximal de téléchargements gardés dans la liste.
+const MAX_ITEMS: usize = 1000;
+
+/// Un téléchargement terminé.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Download {
+    /// Fin du téléchargement, secondes Unix.
+    pub time: u64,
+    /// Taille du fichier à la fin, en octets.
+    pub size: u64,
+    /// Site d'origine (domaine de la page qui a lancé le téléchargement).
+    pub origin: String,
+    /// Adresse du fichier (data: réduit à « data: »).
+    pub url: String,
+    /// Fichier enregistré.
+    pub path: String,
+}
+
+/// Liste des téléchargements, du plus récent au plus ancien, et son fichier.
+pub struct Downloads {
+    file: Option<PathBuf>,
+    pub items: Vec<Download>,
+}
+
+impl Downloads {
+    pub fn load(file: Option<PathBuf>) -> Downloads {
+        let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        Downloads { file, items: parse_list(&text) }
+    }
+
+    /// Ajoute un téléchargement en tête et réécrit le fichier.
+    pub fn add(&mut self, d: Download) {
+        self.items.retain(|x| x.path != d.path);
+        self.items.insert(0, d);
+        self.items.truncate(MAX_ITEMS);
+        self.save();
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(file, serialize(&self.items)));
+        if let Err(e) = written {
+            eprintln!("plume: impossible d'écrire {} : {e}", file.display());
+        }
+    }
+}
+
+/// downloads.txt : une ligne par téléchargement, « fin<TAB>taille<TAB>site<TAB>url<TAB>chemin ».
+fn parse_list(text: &str) -> Vec<Download> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(5, '\t');
+            let (time, size) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+            let (origin, url, path) = (f.next()?.to_owned(), f.next()?.to_owned(), f.next()?.to_owned());
+            (!path.is_empty()).then_some(Download { time, size, origin, url, path })
+        })
+        .take(MAX_ITEMS)
+        .collect()
+}
+
+fn serialize(items: &[Download]) -> String {
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    items
+        .iter()
+        .map(|d| format!("{}\t{}\t{}\t{}\t{}\n", d.time, d.size, clean(&d.origin), clean(&d.url), d.path.replace(['\n', '\r'], " ")))
+        .collect()
+}
+
+/// Adresse gardée dans la liste : une URL data: (contenu du fichier) est réduite à « data: ».
+pub fn stored_url(url: &str) -> String {
+    if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) { "data:".into() } else { url.chars().take(2048).collect() }
+}
+
+/// Nom de fichier sûr : sans dossier, sans caractère interdit (Windows compris), ni caché
+/// (point initial), ni nom réservé de Windows, 200 octets au plus (extension gardée).
+pub fn sanitize(name: &str) -> String {
+    // Dernier composant seulement, quel que soit le séparateur.
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let mut s = cleaned.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_owned();
+    if s.is_empty() {
+        s = "téléchargement".into();
+    }
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        s.insert(0, '_');
+    }
+    if s.len() > 200 {
+        let (stem, ext) = split_ext(&s);
+        let ext = if ext.len() <= 20 { ext } else { "" };
+        let mut cut = 200 - ext.len();
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s = format!("{}{ext}", &stem[..cut]);
+    }
+    s
+}
+
+/// « nom.ext » → (« nom », « .ext ») ; « archive.tar.gz » garde « .gz ».
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    }
+}
+
+/// Chemin libre dans `dir` : `name`, sinon « nom (1).ext », « nom (2).ext »… Jamais un fichier
+/// existant ni un chemin déjà promis à un autre téléchargement en cours (`taken`).
+pub fn unique(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let (stem, ext) = split_ext(name);
+    let free = |p: &Path| !taken(p) && std::fs::symlink_metadata(p).is_err();
+    let first = dir.join(name);
+    if free(&first) {
+        return first;
+    }
+    (1..10_000).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| free(p)).unwrap_or_else(|| {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        dir.join(format!("{stem} ({t}){ext}"))
+    })
+}
+
+/// Dossier d'enregistrement : download-dir (« ~/ » = dossier personnel), sinon le dossier
+/// Téléchargements du système.
+pub fn target_dir(configured: &str) -> PathBuf {
+    let v = configured.trim();
+    let custom = match v.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().map(|h| h.join(rest)),
+        None if !v.is_empty() => Some(PathBuf::from(v)),
+        None => None,
+    };
+    custom
+        .or_else(dirs::download_dir)
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// macOS : le fichier doit porter com.apple.quarantine, comme dans Safari (Gatekeeper le
+/// vérifie à l'ouverture). Ajouté s'il manque ; un attribut déjà posé n'est pas touché.
+#[cfg(target_os = "macos")]
+pub fn ensure_quarantine(path: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn getxattr(path: *const i8, name: *const i8, value: *mut u8, size: usize, position: u32, options: i32) -> isize;
+        fn setxattr(path: *const i8, name: *const i8, value: *const u8, size: usize, position: u32, options: i32) -> i32;
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes())?;
+    let name = c"com.apple.quarantine";
+    // SAFETY : chaînes C valides et terminées ; taille 0 = simple test de présence.
+    if unsafe { getxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0) } >= 0 {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // Drapeaux 0081 : mis en quarantaine par une application qui télécharge ; agent « Plume ».
+    let value = format!("0081;{now:08x};Plume;");
+    // SAFETY : chaînes C valides ; `value` vit jusqu'à la fin de l'appel.
+    if unsafe { setxattr(c_path.as_ptr(), name.as_ptr(), value.as_ptr(), value.len(), 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// download-ask : boîte de dialogue « Enregistrer » du système, ouverte sur `dest` (dossier et
+/// nom proposés). `None` = annulée. Linux : pas de boîte de dialogue, `dest` est gardé.
+#[cfg(target_os = "macos")]
+pub fn save_dialog(_dir: &Path, dest: &Path) -> Option<PathBuf> {
+    use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
+    use objc2_foundation::{NSString, NSURL};
+    let mtm = objc2::MainThreadMarker::new()?;
+    let panel = NSSavePanel::savePanel(mtm);
+    if let Some(dir) = dest.parent() {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+        panel.setDirectoryURL(Some(&url));
+    }
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    panel.setNameFieldStringValue(&NSString::from_str(&name));
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let path = panel.URL()?.path()?;
+    Some(PathBuf::from(path.to_string()))
+}
+
+#[cfg(target_os = "windows")]
+pub fn save_dialog(dir: &Path, dest: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::{
+        Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW},
+        core::{PCWSTR, PWSTR},
+    };
+    let mut file = [0u16; 32_768];
+    let name: Vec<u16> = dest.file_name().map(|n| n.encode_wide().collect()).unwrap_or_default();
+    let n = name.len().min(file.len() - 1);
+    file[..n].copy_from_slice(&name[..n]);
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let max = file.len() as u32;
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: max,
+        lpstrInitialDir: PCWSTR(dir.as_ptr()),
+        Flags: OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
+        ..Default::default()
+    };
+    // SAFETY : tampons valides pendant l'appel ; la boîte de dialogue est modale.
+    if !unsafe { GetSaveFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn save_dialog(_dir: &Path, dest: &Path) -> Option<PathBuf> {
+    Some(dest.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names() {
+        assert_eq!(sanitize("rapport.pdf"), "rapport.pdf");
+        assert_eq!(sanitize("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize("C:\\Windows\\evil.exe"), "evil.exe");
+        assert_eq!(sanitize("a:b*c?d\"e<f>g|h.txt"), "a_b_c_d_e_f_g_h.txt");
+        assert_eq!(sanitize("..bashrc"), "bashrc");
+        assert_eq!(sanitize("  notes.txt. "), "notes.txt");
+        assert_eq!(sanitize("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize("com1"), "_com1");
+        assert_eq!(sanitize("console.log"), "console.log");
+        assert_eq!(sanitize(""), "téléchargement");
+        assert_eq!(sanitize("/"), "téléchargement");
+        assert_eq!(sanitize("tab\there\n.txt"), "tab_here_.txt");
+        let long = format!("{}.pdf", "é".repeat(150));
+        let s = sanitize(&long);
+        assert!(s.len() <= 200 && s.ends_with(".pdf"), "{s}");
+    }
+
+    #[test]
+    fn unique_names() {
+        let dir = std::env::temp_dir().join(format!("plume-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique(&dir, "a.pdf", |_| false), dir.join("a.pdf"));
+        std::fs::write(dir.join("a.pdf"), "x").unwrap();
+        assert_eq!(unique(&dir, "a.pdf", |_| false), dir.join("a (1).pdf"));
+        // Déjà promis à un téléchargement en cours.
+        assert_eq!(unique(&dir, "a.pdf", |p| p == dir.join("a (1).pdf")), dir.join("a (2).pdf"));
+        assert_eq!(unique(&dir, "LISEZMOI", |_| false), dir.join("LISEZMOI"));
+        std::fs::write(dir.join("LISEZMOI"), "x").unwrap();
+        assert_eq!(unique(&dir, "LISEZMOI", |_| false), dir.join("LISEZMOI (1)"));
+        #[cfg(target_os = "macos")]
+        {
+            let f = dir.join("a.pdf");
+            ensure_quarantine(&f).unwrap();
+            let out = std::process::Command::new("xattr").arg("-p").arg("com.apple.quarantine").arg(&f).output().unwrap();
+            assert!(String::from_utf8_lossy(&out.stdout).starts_with("0081;"), "{out:?}");
+            ensure_quarantine(&f).unwrap(); // déjà posé : inchangé
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn list_round_trip() {
+        let d = Download { time: 1_700_000_000, size: 42, origin: "example.com".into(), url: "https://example.com/a.pdf".into(), path: "/tmp/dl/a\tb.pdf".into() };
+        let items = parse_list(&serialize(std::slice::from_ref(&d)));
+        assert_eq!(items, std::slice::from_ref(&d));
+        assert!(parse_list("x\ty\n1\t2\n").is_empty());
+        assert_eq!(stored_url("DATA:application/pdf;base64,AAAA"), "data:");
+        let mut list = Downloads { file: None, items: Vec::new() };
+        list.add(d.clone());
+        list.add(Download { path: "/tmp/dl/b.pdf".into(), ..d.clone() });
+        assert_eq!(list.items[0].path, "/tmp/dl/b.pdf");
+    }
+}
