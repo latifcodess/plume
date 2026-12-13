@@ -477,17 +477,18 @@ autres fichiers sont générés et le script le signale.
 
 `assets/macos/Info.plist` (sa version, `@VERSION@`, vient de `Cargo.toml`) déclare les deux icônes : `CFBundleIconFile` (`plume.icns`, macOS < 26)
 et `CFBundleIconName` (`plume` dans `Assets.car`, macOS 26+, qui suit l'apparence claire ou
-sombre). Pour assembler l'application :
+sombre). Pour assembler l'application et l'image disque :
 
 ```sh
-cargo build --release
-mkdir -p Plume.app/Contents/MacOS Plume.app/Contents/Resources
-cp target/release/plume Plume.app/Contents/MacOS/
-sed "s/@VERSION@/$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)/g" \
-  assets/macos/Info.plist > Plume.app/Contents/Info.plist   # version de Cargo.toml
-cp assets/icon/out/plume.icns assets/icon/out/Assets.car Plume.app/Contents/Resources/
-codesign --force --deep --sign - Plume.app   # signature ad hoc du bundle, pour ce Mac
+scripts/package-macos     # → dist/Plume-<version>-macos.dmg
 ```
+
+Le script compile un binaire universel (Apple Silicon et Intel, `lipo` ; cibles
+`aarch64-apple-darwin` et `x86_64-apple-darwin` à ajouter avec `rustup target add`), assemble
+`target/package/Plume.app` (binaire, `Info.plist` avec la version de `Cargo.toml`, `Assets.car`,
+`plume.icns`), la signe ad hoc (`codesign --force --deep --sign -`), puis crée le `.dmg` avec
+`hdiutil` : `Plume.app`, un raccourci vers Applications, `LICENSE`, `NOTICE` et, s'il existe,
+`THIRD_PARTY_LICENSES` (généré par la CI).
 
 Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
 `/usr/share/icons/hicolor/…`), et mettre `Icon=plume` dans le fichier `.desktop`.

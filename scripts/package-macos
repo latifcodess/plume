@@ -1,0 +1,55 @@
+#!/bin/bash
+# Empaquette Plume pour macOS : binaire universel (Apple Silicon + Intel), Plume.app signée ad hoc,
+# puis dist/Plume-<version>-macos.dmg (Plume.app, raccourci vers Applications, licences).
+# Outils de macOS et de Rust seulement : cargo, lipo, codesign, hdiutil.
+# Prérequis : rustup target add aarch64-apple-darwin x86_64-apple-darwin
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+[ -n "$version" ] || { echo "package-macos : version introuvable dans Cargo.toml" >&2; exit 1; }
+targets=(aarch64-apple-darwin x86_64-apple-darwin)
+installed=$(rustup target list --installed)
+for t in "${targets[@]}"; do
+    grep -qx "$t" <<<"$installed" || { echo "package-macos : cible $t absente (rustup target add $t)" >&2; exit 1; }
+done
+
+dist=dist
+work=target/package
+app=$work/Plume.app
+dmg=$dist/Plume-$version-macos.dmg
+rm -rf "$work" && mkdir -p "$work" "$dist"
+
+# 1. Binaire universel.
+for t in "${targets[@]}"; do
+    cargo build --release --locked --target "$t"
+done
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+lipo -create -output "$app/Contents/MacOS/plume" \
+    target/aarch64-apple-darwin/release/plume target/x86_64-apple-darwin/release/plume
+lipo -info "$app/Contents/MacOS/plume"
+
+# 2. Plume.app : Info.plist (version de Cargo.toml) et icônes (versionnées, voir make-icons).
+sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+cp assets/icon/out/plume.icns assets/icon/out/Assets.car "$app/Contents/Resources/"
+
+# 3. Signature ad hoc (pas de certificat Developer ID : voir « Installation » dans le README).
+codesign --force --deep --sign - "$app"
+codesign --verify --strict "$app"
+
+# 4. Image disque : Plume.app, raccourci vers Applications, licences.
+stage=$work/dmg
+mkdir -p "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+cp LICENSE NOTICE "$stage/"
+if [ -f THIRD_PARTY_LICENSES ]; then
+    cp THIRD_PARTY_LICENSES "$stage/"
+else
+    echo "package-macos : THIRD_PARTY_LICENSES absent (généré par la CI avec cargo-about), non inclus" >&2
+fi
+rm -f "$dmg"
+hdiutil create -volname "Plume $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
+hdiutil verify "$dmg" >/dev/null
+echo "$dmg"
