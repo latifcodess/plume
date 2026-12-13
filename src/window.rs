@@ -150,6 +150,7 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 Some("newtab") => (200, local_html(include_str!("newtab.html"))),
                 Some("settings") => (200, local_html(include_str!("settings.html"))),
                 Some("history") => (200, local_html(include_str!("history.html"))),
+                Some("downloads") => (200, local_html(include_str!("downloads.html"))),
                 _ => (404, String::new()),
             };
             Response::builder()
@@ -219,6 +220,8 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 settings::parse(req.body()).map(Msg::Settings)
             } else if history_page::trusted_origin(&origin) {
                 history_page::parse(req.body()).map(Msg::HistoryPage)
+            } else if downloads::trusted_origin(&origin) {
+                downloads::parse(req.body()).map(Msg::DownloadsPage)
             } else {
                 None
             };
@@ -378,6 +381,8 @@ pub(crate) struct Win {
     pub(crate) private: Option<Private>,
     /// Passer en mode saisie dès que la barre est prête (nouvelle fenêtre privée).
     pub(crate) edit_on_ready: bool,
+    /// Dernier fichier téléchargé depuis cette fenêtre (clic sur « Téléchargé : … »).
+    pub(crate) last_download: Option<PathBuf>,
 }
 
 impl Win {
@@ -465,6 +470,11 @@ impl Win {
     /// Petit message dans la barre (`error` = avertissement).
     pub(crate) fn notice(&self, text: &str, error: bool) {
         let _ = self.bar.evaluate_script(&format!("notice({},{error})", js_str(text)));
+    }
+
+    /// Message discret cliquable : le clic envoie `action` (message IPC de la barre).
+    pub(crate) fn notice_action(&self, text: &str, action: &str) {
+        let _ = self.bar.evaluate_script(&format!("notice({},false,{})", js_str(text), js_str(action)));
     }
 
     /// Thème forcé ou celui du système, et fond de fenêtre assorti.
@@ -641,6 +651,7 @@ pub(crate) fn create_window(
         fullscreen: false,
         private,
         edit_on_ready: false,
+        last_download: None,
     })
 }
 

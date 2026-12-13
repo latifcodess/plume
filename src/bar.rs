@@ -93,6 +93,7 @@ pub(crate) fn parse_ipc(body: &str) -> Option<Msg> {
         _ if body == "menu" => Msg::MenuState(false),
         _ if body == "page" => Msg::FocusPage,
         _ if body == "about" => Msg::About,
+        _ if body == "dl-reveal" => Msg::RevealDownload,
         _ => return None,
     })
 }
@@ -285,6 +286,7 @@ impl App {
             Action::ToggleAdblockSite,
             Action::OpenSettings,
             Action::OpenHistory,
+            Action::OpenDownloads,
             Action::ReloadConfig,
             Action::ToggleBookmark,
         ]

@@ -34,6 +34,7 @@ pub(crate) fn action_label(a: Action) -> String {
         Action::OpenMenu => "Ouvrir le menu",
         Action::ToggleBookmark => BOOKMARK_ADD,
         Action::OpenHistory => "Historique",
+        Action::OpenDownloads => "Téléchargements",
     }
     .into()
 }
@@ -101,7 +102,7 @@ impl Menus {
             &[&item(Action::Reload), &sep(), &item(Action::ZoomIn), &item(Action::ZoomOut), &item(Action::ZoomReset)],
         )
         .expect("menu Présentation");
-        let nav = Submenu::with_items("Navigation", true, &[&item(Action::Back), &item(Action::Forward), &sep(), &item(Action::ToggleBookmark), &item(Action::OpenHistory)])
+        let nav = Submenu::with_items("Navigation", true, &[&item(Action::Back), &item(Action::Forward), &sep(), &item(Action::ToggleBookmark), &item(Action::OpenHistory), &item(Action::OpenDownloads)])
             .expect("menu Navigation");
         let tabs = Submenu::with_items("Onglets", true, &[&item(Action::NextTab), &item(Action::PreviousTab), &sep()])
             .expect("menu Onglets");

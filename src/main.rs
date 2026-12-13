@@ -49,6 +49,7 @@ use crate::{
 const NEWTAB: &str = "plume://newtab";
 const SETTINGS: &str = "plume://settings";
 const HISTORY: &str = "plume://history";
+const DOWNLOADS: &str = "plume://downloads";
 /// Intervalle de vérification des onglets à décharger.
 const UNLOAD_CHECK: Duration = Duration::from_secs(30);
 enum Msg {
@@ -82,6 +83,12 @@ enum Msg {
     OpenHistory,
     /// Message de la page d'historique, dont l'origine a déjà été vérifiée.
     HistoryPage(history_page::Command),
+    /// Ouvre plume://downloads (ou bascule sur l'onglet qui l'affiche déjà).
+    OpenDownloads,
+    /// Message de la page des téléchargements, dont l'origine a déjà été vérifiée.
+    DownloadsPage(downloads::Command),
+    /// Clic sur « Téléchargé : … » : affiche le fichier dans le Finder (l'Explorateur).
+    RevealDownload,
     /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
     Settings(settings::Setting),
     /// Action du menu ou d'un raccourci (keybind).
@@ -115,7 +122,7 @@ pub(crate) fn local_page(url: &str) -> Option<&'static str> {
         .strip_prefix("plume://")
         .or_else(|| url.strip_prefix("http://plume."))
         .or_else(|| url.strip_prefix("https://plume."))?;
-    ["newtab", "settings", "history"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
+    ["newtab", "settings", "history", "downloads"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
 }
 
 pub(crate) fn is_newtab(url: &str) -> bool {
@@ -160,6 +167,8 @@ struct App {
 struct ActiveDownload {
     url: String,
     path: PathBuf,
+    /// Fenêtre qui l'a lancé (indicateur et message de fin).
+    win: Option<WindowId>,
     /// Domaine de la page qui l'a lancé.
     origin: String,
     /// Lancé depuis une fenêtre privée : rien n'est noté dans la liste.
@@ -266,10 +275,27 @@ impl App {
         if let Some(p) = &path {
             self.shared.downloads.pending.borrow_mut().retain(|(_, q)| q != p);
         }
-        let (Some(path), true) = (path, ok) else {
+        self.sync_download_indicators();
+        // Message dans la fenêtre qui l'a lancé (sinon celle au premier plan).
+        let t = active.as_ref().and_then(|d| self.wins.iter().position(|w| Some(w.id()) == d.win)).or_else(|| self.target(None));
+        let (Some(path), true) = (path.clone(), ok) else {
             eprintln!("plume: échec du téléchargement de {url}");
+            let name = path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| downloads::sanitize(url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("")));
+            if let Some(t) = t {
+                self.wins[t].notice(&format!("Échec du téléchargement : {name}"), true);
+            }
             return;
         };
+        if let Some(t) = t {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let w = &mut self.wins[t];
+            w.last_download = Some(path.clone());
+            w.notice_action(&format!("Téléchargé : {name}"), "dl-reveal");
+        }
         #[cfg(target_os = "macos")]
         if let Err(e) = downloads::ensure_quarantine(&path) {
             eprintln!("plume: attribut de quarantaine impossible sur {} : {e}", path.display());
@@ -284,6 +310,15 @@ impl App {
             url: downloads::stored_url(url),
             path: path.to_string_lossy().into_owned(),
         });
+        self.send_downloads();
+    }
+
+    /// Indicateur de la barre : téléchargements en cours lancés depuis chaque fenêtre.
+    fn sync_download_indicators(&self) {
+        for w in &self.wins {
+            let n = self.active_downloads.iter().filter(|d| d.win == Some(w.id())).count();
+            let _ = w.bar.evaluate_script(&format!("downloads({n})"));
+        }
     }
 
     fn unload_idle(&mut self, now: Instant) {
@@ -327,6 +362,7 @@ impl App {
             Action::GotoTab(n) => self.handle(win, Msg::Switch(usize::from(n) - 1)),
             Action::OpenSettings => self.handle(win, Msg::OpenSettings),
             Action::OpenHistory => self.handle(win, Msg::OpenHistory),
+            Action::OpenDownloads => self.handle(win, Msg::OpenDownloads),
             Action::ReloadConfig => self.reload_config(true),
             Action::ToggleAdblockSite => self.handle(win, Msg::ToggleAdblock),
             Action::Reload | Action::Back | Action::Forward => {
@@ -504,6 +540,14 @@ impl App {
             Msg::OpenSettings => self.open_settings(t),
             Msg::OpenHistory => self.open_page(t, "history", HISTORY),
             Msg::HistoryPage(cmd) => return self.history_page(t, cmd),
+            Msg::OpenDownloads => self.open_page(t, "downloads", DOWNLOADS),
+            Msg::DownloadsPage(cmd) => return self.downloads_page(t, cmd),
+            Msg::RevealDownload => {
+                if let Some(path) = &self.wins[t].last_download {
+                    prefs::reveal_path(path);
+                }
+                return;
+            }
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {
@@ -552,12 +596,9 @@ impl App {
                 let page = found.map(|(w, i)| self.wins[w].tabs[i].url.as_str()).unwrap_or("");
                 let origin = adblock::host(page).or_else(|| adblock::host(url.trim_start_matches("blob:"))).unwrap_or_default();
                 let origin = origin.strip_prefix("www.").unwrap_or(&origin).to_owned();
-                self.active_downloads.push(ActiveDownload {
-                    url,
-                    path,
-                    origin,
-                    private: win.is_some_and(|w| w.private.is_some()),
-                });
+                let win = win.map(|w| (w.id(), w.private.is_some()));
+                self.active_downloads.push(ActiveDownload { url, path, win: win.map(|w| w.0), origin, private: win.is_some_and(|w| w.1) });
+                self.sync_download_indicators();
                 return;
             }
             Msg::DownloadDone(url, path, ok) => {

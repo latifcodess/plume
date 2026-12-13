@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::bar::js_str;
+
 /// Nombre maximal de téléchargements gardés dans la liste.
 const MAX_ITEMS: usize = 1000;
 
@@ -22,6 +24,12 @@ pub struct Download {
     pub url: String,
     /// Fichier enregistré.
     pub path: String,
+}
+
+impl Download {
+    pub fn name(&self) -> &str {
+        Path::new(&self.path).file_name().and_then(|n| n.to_str()).unwrap_or(&self.path)
+    }
 }
 
 /// Liste des téléchargements, du plus récent au plus ancien, et son fichier.
@@ -42,6 +50,26 @@ impl Downloads {
         self.items.insert(0, d);
         self.items.truncate(MAX_ITEMS);
         self.save();
+    }
+
+    /// Retire de la liste (pas du disque) ; `false` si le chemin n'y était pas.
+    pub fn remove(&mut self, path: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|x| x.path != path);
+        let removed = self.items.len() != before;
+        if removed {
+            self.save();
+        }
+        removed
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.save();
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.items.iter().any(|x| x.path == path)
     }
 
     fn save(&self) {
@@ -228,6 +256,47 @@ pub fn save_dialog(_dir: &Path, dest: &Path) -> Option<PathBuf> {
     Some(dest.to_owned())
 }
 
+/// Message envoyé par la page plume://downloads (chemins exacts de la liste).
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Get,
+    Open(String),
+    Reveal(String),
+    Remove(String),
+    ClearAll,
+}
+
+/// Seule la page plume://downloads peut lire la liste ou ouvrir un fichier par ce canal.
+pub fn trusted_origin(origin: &str) -> bool {
+    crate::settings::page_origin(origin, "downloads")
+}
+
+/// Lit un message : `get`, `open:<chemin>`, `reveal:<chemin>`, `remove:<chemin>`, `clear-all`.
+pub fn parse(body: &str) -> Option<Command> {
+    let (cmd, arg) = body.split_once(':').unwrap_or((body, ""));
+    let path = || (!arg.is_empty()).then(|| arg.to_owned());
+    Some(match cmd {
+        "get" if arg.is_empty() => Command::Get,
+        "open" => Command::Open(path()?),
+        "reveal" => Command::Reveal(path()?),
+        "remove" => Command::Remove(path()?),
+        "clear-all" if arg.is_empty() => Command::ClearAll,
+        _ => return None,
+    })
+}
+
+/// Appel `load({items:[[chemin,nom,taille,fin,site,existe]…],private})` pour la page.
+pub fn state_js(items: &[Download], private: bool) -> String {
+    let rows: Vec<String> = items
+        .iter()
+        .map(|d| {
+            let exists = Path::new(&d.path).exists();
+            format!("[{},{},{},{},{},{exists}]", js_str(&d.path), js_str(d.name()), d.size, d.time, js_str(&d.origin))
+        })
+        .collect();
+    format!("load({{items:[{}],private:{private}}})", rows.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,11 +349,30 @@ mod tests {
         let d = Download { time: 1_700_000_000, size: 42, origin: "example.com".into(), url: "https://example.com/a.pdf".into(), path: "/tmp/dl/a\tb.pdf".into() };
         let items = parse_list(&serialize(std::slice::from_ref(&d)));
         assert_eq!(items, std::slice::from_ref(&d));
+        assert_eq!(items[0].name(), "a\tb.pdf");
         assert!(parse_list("x\ty\n1\t2\n").is_empty());
         assert_eq!(stored_url("DATA:application/pdf;base64,AAAA"), "data:");
         let mut list = Downloads { file: None, items: Vec::new() };
         list.add(d.clone());
         list.add(Download { path: "/tmp/dl/b.pdf".into(), ..d.clone() });
         assert_eq!(list.items[0].path, "/tmp/dl/b.pdf");
+        assert!(list.contains("/tmp/dl/a\tb.pdf") && list.remove("/tmp/dl/a\tb.pdf") && !list.remove("/nope"));
+        list.clear();
+        assert!(list.items.is_empty());
+    }
+
+    #[test]
+    fn page_messages() {
+        assert!(trusted_origin("plume://downloads"));
+        for bad in ["plume://history", "plume://downloadsx", "https://evil.example/plume://downloads", ""] {
+            assert!(!trusted_origin(bad), "{bad}");
+        }
+        assert_eq!(parse("get"), Some(Command::Get));
+        assert_eq!(parse("open:/tmp/a:b.pdf"), Some(Command::Open("/tmp/a:b.pdf".into())));
+        assert_eq!(parse("reveal:/tmp/a.pdf"), Some(Command::Reveal("/tmp/a.pdf".into())));
+        assert_eq!(parse("remove:"), None);
+        assert_eq!(parse("clear-all"), Some(Command::ClearAll));
+        assert_eq!(parse("run:/bin/sh"), None);
+        assert_eq!(state_js(&[], false), "load({items:[],private:false})");
     }
 }

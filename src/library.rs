@@ -1,9 +1,9 @@
 //! Historique et favoris : ce qui est enregistré, et la liaison des favoris avec les fenêtres
 //! (⌘D, liste de la page vide, rechargement de bookmarks.txt).
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use crate::{App, bar::{bookmark_rows, is_search_url, js_str, without_domain}, history_page, local_page};
+use crate::{App, bar::{bookmark_rows, is_search_url, js_str, without_domain}, downloads, history_page, local_page, prefs};
 
 /// Délai d'écriture groupée de l'historique après une visite.
 pub(crate) const HISTORY_FLUSH: Duration = Duration::from_secs(30);
@@ -43,6 +43,35 @@ impl App {
             self.send_settings(); // nombre de pages
         }
         self.send_history();
+    }
+
+    /// Liste des téléchargements envoyée aux onglets qui affichent plume://downloads.
+    pub(crate) fn send_downloads(&self) {
+        for w in &self.wins {
+            let js = downloads::state_js(&self.downloads.items, w.private.is_some());
+            for view in w.tabs.iter().filter(|t| local_page(&t.url) == Some("downloads")).filter_map(|t| t.view.as_ref()) {
+                let _ = view.evaluate_script(&js);
+            }
+        }
+    }
+
+    /// Message de plume://downloads. Seuls les fichiers de la liste peuvent être ouverts ou
+    /// affichés : la page ne peut pas désigner un autre fichier du disque.
+    pub(crate) fn downloads_page(&mut self, t: usize, cmd: downloads::Command) {
+        match cmd {
+            downloads::Command::Get => {}
+            downloads::Command::Open(p) if self.downloads.contains(&p) => prefs::open_path(Path::new(&p)),
+            downloads::Command::Reveal(p) if self.downloads.contains(&p) => prefs::reveal_path(Path::new(&p)),
+            downloads::Command::Open(_) | downloads::Command::Reveal(_) => {}
+            downloads::Command::Remove(p) => {
+                self.downloads.remove(&p);
+            }
+            downloads::Command::ClearAll => {
+                self.downloads.clear();
+                self.wins[t].notice("Liste des téléchargements effacée", false);
+            }
+        }
+        self.send_downloads();
     }
 
     /// Appel `bookmarks(favoris, affichés)` : liste de la page vide dans la barre.

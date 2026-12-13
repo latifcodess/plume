@@ -288,6 +288,39 @@ pub(crate) fn warnings_notice(warnings: &[String]) -> Option<String> {
     }
 }
 
+/// Ouvre un fichier avec l'application par défaut du système. Jamais par un interpréteur de
+/// commandes : le nom vient du web.
+pub(crate) fn open_path(path: &Path) {
+    #[cfg(target_os = "macos")]
+    // Chemin absolu (dossier de téléchargement) : jamais lu comme une option.
+    let cmd = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = std::process::Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = cmd {
+        eprintln!("plume: impossible d'ouvrir {} : {e}", path.display());
+    }
+}
+
+/// Affiche le fichier dans le Finder (sélectionné), l'Explorateur, ou ouvre son dossier (Linux).
+pub(crate) fn reveal_path(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = {
+        use std::os::windows::process::CommandExt;
+        // explorer lit « /select,"chemin" » tel quel : guillemets posés ici, pas par Rust. Un nom
+        // de fichier Windows ne peut pas contenir de guillemet.
+        std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    if let Err(e) = cmd {
+        eprintln!("plume: impossible d'afficher {} : {e}", path.display());
+    }
+}
+
 /// Ouvre config.txt dans l'éditeur par défaut du système (créé s'il manque).
 pub(crate) fn open_in_editor(path: &Path) {
     if !path.exists() {

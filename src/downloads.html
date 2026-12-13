@@ -1,0 +1,139 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Téléchargements</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    /* Mêmes couleurs que bar.html, settings.html et history.html */
+    --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
+    --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
+    --field: #fff; --accent: color-mix(in srgb, var(--fg) 72%, transparent); --danger: #d70015;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
+      --hover: rgb(255 255 255 / .05); --on: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .08);
+      --field: rgb(255 255 255 / .1); --danger: #ff6961;
+    }
+  }
+  * { margin: 0; box-sizing: border-box; }
+  body {
+    background: var(--page-bg, var(--bg)); color: var(--page-fg, var(--fg)); padding: 48px 24px;
+    font: 13px/1.4 var(--font, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; margin-bottom: 20px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  input[type=search], button {
+    font: inherit; color: var(--fg); background: var(--field); border: 0; border-radius: 7px;
+    box-shadow: 0 0 0 1px var(--line); height: 28px; padding: 0 10px; outline: none;
+  }
+  input[type=search]:focus, button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+  button { cursor: default; }
+  button:hover { background: var(--on); }
+  button.danger { color: var(--danger); }
+  .bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  #q { flex: 1; min-width: 0; }
+  #confirm { display: none; }
+  .confirming #clear { display: none; }
+  .confirming #confirm { display: flex; gap: 8px; }
+  #private { display: none; margin-bottom: 12px; }
+  .private #private { display: block; }
+
+  /* Ligne : nom (et site, taille, date en gris dessous), puis les actions au survol. Fichier
+     déplacé ou supprimé : nom atténué et barré, seule « Retirer de la liste » reste. */
+  .r { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px; border-bottom: 1px solid var(--line); }
+  .r:hover { background: var(--hover); }
+  .r .n { flex: 1 1 0; min-width: 0; }
+  .r .f, .r .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .r .m { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .r.gone .f { color: var(--muted); text-decoration: line-through; }
+  .r button { height: 22px; padding: 0 8px; font-size: 12px; background: none; box-shadow: none; color: var(--muted); visibility: hidden; }
+  .r button:hover { color: var(--fg); background: var(--on); }
+  .r:hover button, .r button:focus-visible { visibility: visible; }
+  .r.gone .live { display: none; }
+  #empty { padding: 24px 0; }
+</style><style>/*CSS*/</style></head>
+<body><main>
+  <h1>Téléchargements</h1>
+  <p class="hint" id="private">Fenêtre privée : les fichiers sont enregistrés, mais pas ajoutés à cette liste.</p>
+  <div class="bar" id="tools">
+    <input type="search" id="q" placeholder="Rechercher dans les téléchargements" spellcheck="false" autocomplete="off">
+    <button id="clear" class="danger">Tout effacer</button>
+    <span id="confirm"><button id="cancel">Annuler</button><button id="confirm-clear" class="danger">Effacer la liste</button></span>
+  </div>
+  <div id="list"></div>
+  <p class="hint" id="empty"></p>
+</main>
+<script>
+  // Seule cette page (plume://downloads) est écoutée par Rust pour les téléchargements : chaque
+  // message est vérifié côté Rust d'après l'URL du document, et seuls les fichiers de la liste
+  // peuvent être ouverts. Intégrée dans un cadre par une autre page, elle ne fait rien.
+  if (window.top !== window) { document.documentElement.textContent = ''; throw new Error('cadre refusé'); }
+  const $ = id => document.getElementById(id);
+  const send = m => window.ipc.postMessage(m);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  let items = []; // [chemin, nom, taille (octets), fin (s), site, existe], du plus récent au plus ancien
+
+  const size = n => {
+    const units = ['octets', 'Ko', 'Mo', 'Go', 'To'];
+    let i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    return (i ? n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 ? 1 : 0 }) : n) + ' ' + units[i];
+  };
+  const date = t => {
+    const d = new Date(t * 1000), now = new Date();
+    const opts = { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    return d.toLocaleString('fr-FR', opts);
+  };
+
+  // Texte brut uniquement (noms de fichier et sites viennent du web).
+  const render = () => {
+    const words = $('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = items.filter(([path, name, , , site]) => {
+      const hay = (name + '\n' + site + '\n' + path).toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
+    const frag = document.createDocumentFragment();
+    for (const [path, name, bytes, end, site, exists] of shown) {
+      const r = el('div', exists ? 'r' : 'r gone');
+      const n = el('div', 'n');
+      const f = el('div', 'f', name);
+      f.title = path;
+      const meta = [site, exists ? size(bytes) : 'fichier déplacé ou supprimé', date(end)].filter(Boolean);
+      n.append(f, el('div', 'm', meta.join(' · ')));
+      const button = (text, cls, msg) => {
+        const b = el('button', cls, text);
+        b.addEventListener('click', () => send(msg + ':' + path));
+        return b;
+      };
+      r.append(n,
+        button('Ouvrir', 'live', 'open'),
+        button(navigator.platform.startsWith('Mac') ? 'Afficher dans le Finder' : 'Afficher dans le dossier', 'live', 'reveal'),
+        button('Retirer de la liste', '', 'remove'));
+      frag.append(r);
+    }
+    $('list').textContent = '';
+    $('list').append(frag);
+    $('empty').textContent = items.length === 0 ? 'Aucun téléchargement.' : shown.length === 0 ? 'Aucun fichier ne correspond.' : '';
+  };
+
+  // load(état) : appelé par Rust au chargement et après chaque changement.
+  window.load = s => {
+    items = s.items;
+    document.body.classList.toggle('private', s.private);
+    $('tools').classList.remove('confirming');
+    render();
+  };
+
+  $('q').addEventListener('input', render);
+  $('clear').addEventListener('click', () => $('tools').classList.add('confirming'));
+  $('cancel').addEventListener('click', () => $('tools').classList.remove('confirming'));
+  $('confirm-clear').addEventListener('click', () => send('clear-all'));
+  // Liste rafraîchie quand on revient sur la page (fichiers déplacés entre-temps).
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) send('get'); });
+  window.addEventListener('focus', () => send('get'));
+
+  send('get');
+</script></body></html>

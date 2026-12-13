@@ -124,7 +124,14 @@
   #ghost { display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
   #typed { color: transparent; }
   #rest { color: var(--muted); }
-  html.edit #tabs, html.edit #new, html.edit #gear, html.edit #more, html.edit #note { display: none; }
+  html.edit #tabs, html.edit #new, html.edit #gear, html.edit #more, html.edit #note, html.edit #dl { display: none; }
+  /* Téléchargement en cours : flèche qui descend doucement, sans pourcentage (wry ne donne pas la
+     progression). Masqué quand rien n'est en cours. */
+  #dl { display: none; }
+  #dl.on { display: grid; }
+  #dl .arrow { animation: dl 1.4s ease-in-out infinite; }
+  @keyframes dl { 0%, 100% { transform: translateY(-1.5px); opacity: .55; } 50% { transform: translateY(1.5px); opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #dl .arrow { animation: none; } }
   #more.on { color: var(--fg); opacity: 1; }
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
@@ -221,6 +228,7 @@
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
   <div id="note" title="Cliquer pour fermer"><span></span></div>
   <button id="new" title="Nouvel onglet"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
+  <button id="dl" title="Téléchargement en cours (afficher les téléchargements)"><svg width="14" height="14"><path class="arrow" d="M7 2v6.5M4.2 5.8L7 8.6l2.8-2.8"/><path d="M2.5 11.5h9"/></svg></button>
   <button id="gear" title="Réglages"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="2"/><path d="M7 1.2v1.6M7 11.2v1.6M1.2 7h1.6M11.2 7h1.6M2.9 2.9l1.1 1.1M10 10l1.1 1.1M2.9 11.1L4 10M10 4l1.1-1.1"/><circle cx="7" cy="7" r="4.1"/></svg></button>
   <button id="more" title="Menu"><svg width="14" height="14"><circle cx="3" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="11" cy="7" r=".9" fill="currentColor"/></svg></button>
   <div id="list"></div>
@@ -246,15 +254,24 @@
   let noteTimer = 0;
   const note = $('note');
   const hideNote = () => { root.classList.remove('note'); clearTimeout(noteTimer); };
-  window.notice = (text, error) => {
+  // action : message envoyé au clic (ex. « Téléchargé : … » → afficher le fichier).
+  let noteAction = '';
+  window.notice = (text, error, action = '') => {
     note.firstChild.textContent = text; // texte brut
-    note.title = text + ' (cliquer pour fermer)';
+    noteAction = action;
+    note.title = text + (action ? ' (cliquer pour afficher le fichier)' : ' (cliquer pour fermer)');
+    note.style.cursor = action ? 'pointer' : '';
     note.classList.toggle('err', !!error);
     root.classList.add('note');
     clearTimeout(noteTimer);
-    noteTimer = setTimeout(hideNote, error ? 10000 : 3000);
+    noteTimer = setTimeout(hideNote, error ? 10000 : action ? 6000 : 3000);
   };
-  note.addEventListener('click', hideNote);
+  note.addEventListener('click', () => { if (noteAction) send(noteAction); hideNote(); });
+  // downloads(n) : téléchargements en cours lancés depuis cette fenêtre.
+  window.downloads = n => {
+    $('dl').classList.toggle('on', n > 0);
+    $('dl').title = (n > 1 ? n + ' téléchargements en cours' : 'Téléchargement en cours') + ' (afficher les téléchargements)';
+  };
 
   let full = ''; // URL complète de l'onglet actif
   const host = u => {
@@ -495,6 +512,7 @@
   });
   $('new').addEventListener('click', newTab);
   $('gear').addEventListener('click', () => send('act:open_settings'));
+  $('dl').addEventListener('click', () => send('act:open_downloads'));
   $('back').addEventListener('click', () => send('act:back'));
   $('fwd').addEventListener('click', () => send('act:forward'));
 
@@ -551,6 +569,7 @@
     if (engineOpen) for (const [name, label] of s.engines)
       menuEl.append(item(label, '', keep('set:search:' + name), { sub: true, check: name === s.search }));
     menuEl.append(item('Historique', k.open_history, act('act:open_history')),
+      item('Téléchargements', k.open_downloads, act('act:open_downloads')),
       item(s.private ? "Enregistrer l'historique (rien en fenêtre privée)" : "Enregistrer l'historique", s.history, keep('set:history:' + (s.history ? 'off' : 'on'))));
     const theme = el('div', 'mrow');
     theme.append(el('span', 'ml', 'Thème'));
