@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Plume seule, pour Icon Composer (macOS 26+). Ici la toile 1024 est la tuile entière (le
+     système ajoute marges, forme et reflets) : plume centrée à 66 % de la toile. Même tracé que
+     light.svg / dark.svg ; sa couleur vient du calque dans icon.json, par apparence. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g transform="translate(180.84 167.32) scale(6.7584)" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M74 16 C52 20 34 38 32 64 L38 70 C60 64 74 44 74 16 Z"/>
+    <path d="M24 86 L66 30"/>
+  </g>
+</svg>

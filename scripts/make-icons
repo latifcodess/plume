@@ -1,0 +1,141 @@
+#!/usr/bin/env swift
+// Génère les icônes de Plume à partir des sources de assets/icon/ (macOS : AppKit, iconutil,
+// et actool de Xcode pour macOS 26). Usage : scripts/make-icons
+//
+//   assets/icon/out/plume.icns      variante sombre (dark.svg), macOS < 26
+//   assets/icon/out/Assets.car      icône claire et sombre de plume.icon, macOS 26+ (Xcode)
+//   assets/icon/out/plume.ico       variante sombre, 16 à 256 px (Windows)
+//   assets/icon/out/png/<n>x<n>/plume.png   variante sombre, 16 à 512 px (Linux, hicolor)
+//
+// dark.svg suit la grille macOS (marges transparentes) : l'.icns la garde telle quelle. Pour
+// Windows et Linux, l'image est recadrée sur le carré arrondi, sans les marges propres à macOS.
+// Aux petites tailles, le trait est épaissi pour ne pas descendre sous 1 px.
+import AppKit
+
+let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+    .deletingLastPathComponent().deletingLastPathComponent()
+let src = root.appendingPathComponent("assets/icon")
+let out = src.appendingPathComponent("out")
+let fm = FileManager.default
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(("make-icons : " + message + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+/// Lance un outil ; `false` s'il échoue (sa sortie d'erreur est affichée).
+@discardableResult
+func run(_ tool: String, _ args: [String], quiet: Bool = false) -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: tool)
+    p.arguments = args
+    if quiet { p.standardOutput = FileHandle.nullDevice }
+    do { try p.run() } catch { return false }
+    p.waitUntilExit()
+    return p.terminationStatus == 0
+}
+
+guard let dark = try? String(contentsOf: src.appendingPathComponent("dark.svg"), encoding: .utf8) else {
+    fail("assets/icon/dark.svg introuvable")
+}
+
+// Plume : viewBox 100 mis à l'échelle 824 × 0,66 / 100 dans la toile 1024 (voir dark.svg).
+let featherScale = 824.0 * 0.66 / 100.0
+let stroke = 3.5
+
+/// SVG à rendre en `size` px : recadré sur le carré (Windows, Linux) ou non (macOS), trait
+/// épaissi s'il ferait moins de 1 px.
+func svg(size: Int, crop: Bool) -> String {
+    var text = dark
+    let canvas = crop ? 824.0 : 1024.0
+    if crop { text = text.replacingOccurrences(of: "viewBox=\"0 0 1024 1024\"", with: "viewBox=\"100 100 824 824\"") }
+    let px = stroke * featherScale * Double(size) / canvas
+    if px < 1 {
+        let width = String(format: "%.2f", stroke / px)
+        text = text.replacingOccurrences(of: "stroke-width=\"\(stroke)\"", with: "stroke-width=\"\(width)\"")
+    }
+    return text
+}
+
+/// PNG de `size` × `size` px.
+func png(size: Int, crop: Bool) -> Data {
+    guard let image = NSImage(data: svg(size: size, crop: crop).data(using: .utf8)!) else { fail("SVG illisible") }
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    else { fail("image \(size) px impossible") }
+    rep.size = NSSize(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSGraphicsContext.current?.imageInterpolation = .high
+    image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.representation(using: .png, properties: [:])!
+}
+
+func write(_ data: Data, _ url: URL) {
+    try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do { try data.write(to: url) } catch { fail("écriture de \(url.path) : \(error)") }
+}
+
+try? fm.removeItem(at: out)
+let tmp = fm.temporaryDirectory.appendingPathComponent("plume-icons-\(getpid())")
+defer { try? fm.removeItem(at: tmp) }
+
+// 1. plume.icns (macOS < 26) : iconset 16 à 512 px, @1x et @2x.
+let iconset = tmp.appendingPathComponent("plume.iconset")
+for base in [16, 32, 128, 256, 512] {
+    write(png(size: base, crop: false), iconset.appendingPathComponent("icon_\(base)x\(base).png"))
+    write(png(size: base * 2, crop: false), iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+}
+try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+guard run("/usr/bin/iconutil", ["-c", "icns", "-o", out.appendingPathComponent("plume.icns").path, iconset.path]) else {
+    fail("iconutil a échoué")
+}
+print("plume.icns")
+
+// 2. plume.ico (Windows) : images PNG de 16 à 256 px (format ICO de Windows Vista et suivants).
+let icoSizes = [16, 24, 32, 48, 64, 128, 256]
+let images = icoSizes.map { png(size: $0, crop: true) }
+var ico = Data()
+func le16(_ v: Int) { ico.append(contentsOf: [UInt8(v & 0xff), UInt8(v >> 8 & 0xff)]) }
+func le32(_ v: Int) { le16(v & 0xffff); le16(v >> 16 & 0xffff) }
+le16(0); le16(1); le16(icoSizes.count)
+var offset = 6 + 16 * icoSizes.count
+for (size, data) in zip(icoSizes, images) {
+    ico.append(contentsOf: [UInt8(size % 256), UInt8(size % 256), 0, 0]) // 256 s'écrit 0
+    le16(1); le16(32); le32(data.count); le32(offset)
+    offset += data.count
+}
+images.forEach { ico.append($0) }
+write(ico, out.appendingPathComponent("plume.ico"))
+print("plume.ico")
+
+// 3. PNG Linux, rangés comme dans le thème hicolor.
+for size in [16, 22, 24, 32, 48, 64, 128, 256, 512] {
+    write(png(size: size, crop: true), out.appendingPathComponent("png/\(size)x\(size)/plume.png"))
+}
+print("png/")
+
+// 4. Assets.car (macOS 26+) : plume.icon compilé par actool (Xcode 26 ou plus récent).
+let actoolOut = tmp.appendingPathComponent("actool")
+try? fm.createDirectory(at: actoolOut, withIntermediateDirectories: true)
+let compiled = run("/usr/bin/xcrun", [
+    "actool", src.appendingPathComponent("plume.icon").path,
+    "--compile", actoolOut.path,
+    "--output-partial-info-plist", actoolOut.appendingPathComponent("partial.plist").path,
+    "--app-icon", "plume", "--include-all-app-icons",
+    "--platform", "macosx", "--target-device", "mac", "--minimum-deployment-target", "26.0",
+    "--errors", "--warnings", "--output-format", "human-readable-text",
+], quiet: true)
+let car = actoolOut.appendingPathComponent("Assets.car")
+if compiled && fm.fileExists(atPath: car.path) {
+    try? fm.copyItem(at: car, to: out.appendingPathComponent("Assets.car"))
+    print("Assets.car")
+} else {
+    print("""
+    Assets.car non généré : actool (Xcode 26 ou plus récent) est introuvable ou a échoué.
+    Installez Xcode depuis l'App Store, puis : sudo xcode-select -s /Applications/Xcode.app
+    """)
+}
+print("Icônes dans \(out.path)")

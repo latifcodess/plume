@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Plume, variante « Encre » : grille d'icône macOS (toile 1024, carré 824
+     à 100 px du bord, rayon 22,5 %), plume dessinée en viewBox 100 et centrée à 66 % du carré. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="#18181b"/>
+  <g transform="translate(245.52 234.64) scale(5.4384)" fill="none" stroke="#f4f4f5" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M74 16 C52 20 34 38 32 64 L38 70 C60 64 74 44 74 16 Z"/>
+    <path d="M24 86 L66 30"/>
+  </g>
+</svg>

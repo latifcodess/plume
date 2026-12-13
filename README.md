@@ -432,3 +432,59 @@ cargo build --release
 
 Au-delà de 150 000 règles (limite de WebKit par liste), le script découpe les règles réseau en
 plusieurs fichiers (`network-2.json`…), en répétant les exceptions dans chacun.
+
+## Icônes
+
+Une plume au trait sur un carré arrondi, en deux variantes : « Papier » (claire : fond blanc,
+fine bordure `#e4e4e7`, trait `#18181b`) et « Encre » (sombre : fond `#18181b`, trait `#f4f4f5`).
+
+Sources, dans `assets/icon/` :
+
+- `light.svg`, `dark.svg` : les deux variantes au format de la grille d'icônes macOS (toile 1024,
+  carré de 824 à 100 px du bord, rayon 22,5 %, marges transparentes), plume centrée à 66 % du
+  carré ;
+- `plume.icon` : la même icône pour Icon Composer (macOS 26+), avec un fond et une couleur de trait
+  par apparence (claire, sombre) dans `icon.json`. Elle s'ouvre dans Icon Composer (fourni avec
+  Xcode). Le tracé y est repris dans `Assets/feather.svg` : à modifier aussi si la plume change.
+
+Fichiers générés, dans `assets/icon/out/` (versionnés, pour empaqueter sans Mac) :
+
+| Fichier | Usage |
+|---|---|
+| `plume.icns` | macOS antérieur à 26 (variante sombre) |
+| `Assets.car` | macOS 26+ : icône claire et sombre, compilée depuis `plume.icon` |
+| `plume.ico` | Windows, 16 à 256 px (variante sombre) |
+| `png/<n>x<n>/plume.png` | Linux, 16 à 512 px (variante sombre), rangés comme le thème `hicolor` |
+
+Pour Windows et Linux, l'image est recadrée sur le carré (sans les marges propres à macOS). Aux
+petites tailles, le trait est épaissi pour ne pas descendre sous 1 px.
+
+### Régénérer les icônes
+
+Sur macOS, après une modification des sources :
+
+```sh
+scripts/make-icons
+```
+
+Le script n'a besoin que d'outils de macOS (AppKit pour rendre les SVG, `iconutil`) et, pour
+`Assets.car`, d'`actool` de Xcode 26 ou plus récent (Xcode complet, pas seulement les Command Line
+Tools ; `sudo xcode-select -s /Applications/Xcode.app` s'il n'est pas l'outil actif). Sans Xcode, les
+autres fichiers sont générés et le script le signale.
+
+### Plume.app (macOS)
+
+`assets/macos/Info.plist` déclare les deux icônes : `CFBundleIconFile` (`plume.icns`, macOS < 26)
+et `CFBundleIconName` (`plume` dans `Assets.car`, macOS 26+, qui suit l'apparence claire ou
+sombre). Pour assembler l'application :
+
+```sh
+cargo build --release
+mkdir -p Plume.app/Contents/MacOS Plume.app/Contents/Resources
+cp target/release/plume Plume.app/Contents/MacOS/
+cp assets/macos/Info.plist Plume.app/Contents/
+cp assets/icon/out/plume.icns assets/icon/out/Assets.car Plume.app/Contents/Resources/
+```
+
+Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
+`/usr/share/icons/hicolor/…`), et mettre `Icon=plume` dans le fichier `.desktop`.
