@@ -9,7 +9,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Plume</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.latifcodess.plume</string>
+	<string>codes.latif.plume</string>
 	<key>CFBundleExecutable</key>
 	<string>plume</string>
 	<key>CFBundlePackageType</key>
