@@ -414,8 +414,9 @@ Les règles sont converties depuis :
   francophone d'EasyList (<https://github.com/easylist/listefr>), © ses auteurs, sous licence
   Creative Commons Attribution-ShareAlike 3.0 : <https://creativecommons.org/licenses/by-sa/3.0/>.
 
-Les fichiers `src/adblock/*.json` sont une adaptation de ces listes et restent soumis à ces
-licences.
+Les fichiers `src/adblock/*.json` sont une adaptation de ces listes, redistribuée sous licence
+Creative Commons Attribution-ShareAlike 3.0 (l'une des deux licences proposées par EasyList) ; la
+licence MIT de Plume ne s'y applique pas. Détails dans [`NOTICE`](NOTICE).
 
 Sont convertis les filtres réseau et le masquage d'éléments (`##`, `domaine##sélecteur`, avec
 les exceptions `#@#` quand WebKit peut les exprimer). Sont ignorés : la syntaxe étendue
@@ -489,3 +490,9 @@ codesign --force --deep --sign - Plume.app   # signature ad hoc du bundle, pour 
 
 Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n>/apps/` (ou
 `/usr/share/icons/hicolor/…`), et mettre `Icon=plume` dans le fichier `.desktop`.
+
+## Licence
+
+Le code de Plume est sous licence MIT, © 2026 Latif Krasniqi (voir [`LICENSE`](LICENSE)). Les listes
+de blocage de `src/adblock/`, dérivées d'EasyList, EasyPrivacy et Liste FR, sont sous licence
+Creative Commons Attribution-ShareAlike 3.0 (voir [`NOTICE`](NOTICE)).

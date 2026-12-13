@@ -1,0 +1,36 @@
+Plume
+Copyright (c) 2026 Latif Krasniqi
+
+Le code de Plume est distribué sous licence MIT (voir LICENSE), à l'exception des fichiers
+décrits ci-dessous.
+
+
+Listes de blocage : src/adblock/
+--------------------------------
+
+Les fichiers src/adblock/*.json sont dérivés des listes de filtres suivantes, converties au
+format « content blocker » de WebKit (WKContentRuleList) par scripts/update-adblock.py :
+
+- EasyList, © les auteurs d'EasyList
+  https://easylist.to/easylist/easylist.txt
+- EasyPrivacy, © les auteurs d'EasyList
+  https://easylist.to/easylist/easyprivacy.txt
+- Liste FR, liste complémentaire francophone d'EasyList, © ses auteurs
+  https://easylist-downloads.adblockplus.org/liste_fr.txt
+  https://github.com/easylist/listefr
+
+EasyList et EasyPrivacy sont proposées sous double licence, GNU GPL version 3 (ou ultérieure) ou
+Creative Commons Attribution-ShareAlike 3.0 (ou ultérieure) :
+https://easylist.to/pages/licence.html
+Liste FR est publiée sous Creative Commons Attribution-ShareAlike 3.0.
+
+Plume redistribue ces listes converties sous la licence Creative Commons
+Attribution-ShareAlike 3.0 Unported (CC BY-SA 3.0) :
+https://creativecommons.org/licenses/by-sa/3.0/
+Texte complet : https://creativecommons.org/licenses/by-sa/3.0/legalcode
+
+Modifications apportées : conversion des filtres réseau et du masquage d'éléments au format
+WebKit ; les filtres sans équivalent WebKit sont omis ; les règles réseau peuvent être réparties
+en plusieurs fichiers.
+
+La licence MIT de Plume ne s'applique pas à ces listes.
