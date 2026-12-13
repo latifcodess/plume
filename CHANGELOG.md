@@ -18,10 +18,14 @@ système (WebKit sur macOS, WebView2 sur Windows).
 - Zoom par onglet, zoom par défaut et zoom mémorisé par site (options).
 - Fenêtres privées : barre teintée, rien n'est écrit sur le disque.
 
-### Favoris et historique
+### Favoris, historique et téléchargements
 - Favoris (`bookmarks.txt`) affichés sur la page vide, ⌘D pour ajouter ou retirer une page.
 - Page `plume://history` (⌘Y) : visites par jour, recherche, suppression d'une page, d'une
   sélection, d'un site ou d'une période.
+- Téléchargements enregistrés sans question dans le dossier Téléchargements (`download-dir`), ou
+  à l'endroit choisi (`download-ask`) ; nom nettoyé, jamais d'écrasement, quarantaine sur macOS.
+- Indicateur discret pendant un téléchargement, message « Téléchargé : … » cliquable, et page
+  `plume://downloads` (⌥⌘L) : ouvrir, afficher dans le dossier, retirer, tout effacer.
 
 ### Personnalisation
 - Configuration en texte (`config.txt`), à la manière de Ghostty, rechargée à chaud ; page de

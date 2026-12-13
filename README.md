@@ -320,6 +320,7 @@ suivants dans le menu « Autres raccourcis ».
 | `open_menu` | aucun | aucun |
 | `toggle_bookmark` | `cmd+d` | `ctrl+d` |
 | `open_history` | `cmd+y` | `ctrl+h` |
+| `open_downloads` | `cmd+alt+l` | `ctrl+j` |
 
 ## Précédent et suivant
 
@@ -353,7 +354,7 @@ vide n'affiche rien.
 menu (⋯, ou l'action `open_menu`). Le menu s'affiche par-dessus la page comme l'îlot des
 suggestions et se ferme avec Échap ou un clic à côté ; ↑/↓ et Entrée pour le parcourir au clavier.
 Il propose : nouvel onglet, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
-moteur de recherche, historique, thème (système, clair, sombre), réglages, ouvrir ou recharger le
+moteur de recherche, historique, téléchargements, thème (système, clair, sombre), réglages, ouvrir ou recharger le
 fichier de configuration, et « À propos de Plume ». Chaque ligne affiche son raccourci actuel
 (d'après les `keybind`). Les deux boutons se masquent avec `show-settings-button` et
 `show-menu-button`.
@@ -370,12 +371,45 @@ actif ; ⇧⌘B y ajoute une exception temporaire, sans toucher à `allowlist.tx
 
 ## Pages internes
 
-Les pages `plume://` (nouvel onglet, réglages, historique) ne s'ouvrent que depuis Plume lui-même : barre
+Les pages `plume://` (nouvel onglet, réglages, historique, téléchargements) ne s'ouvrent que depuis Plume lui-même : barre
 d'adresse, menu, raccourcis, boutons, ou une autre page `plume://`. Un site web ne peut pas y
 mener, ni par un lien, une redirection, `window.location`, un formulaire, `window.open` ou un
 cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
 aussi d'être affichées dans un cadre. Les liens qui ouvrent une nouvelle fenêtre
 (`target=_blank`, `window.open`) s'ouvrent dans un nouvel onglet.
+
+## Téléchargements
+
+Un fichier téléchargé est enregistré sans question dans le dossier Téléchargements du système, ou
+dans `download-dir`. Avec `download-ask = true`, la boîte de dialogue « Enregistrer » du système
+demande où le mettre (macOS et Windows ; refuser annule le téléchargement).
+
+- Nom de fichier nettoyé : sans dossier ni caractère interdit, jamais caché (point initial) ni
+  réservé par Windows. Un fichier existant n'est jamais écrasé : « rapport (1).pdf ».
+- macOS : le fichier porte l'attribut de quarantaine (`com.apple.quarantine`), comme dans Safari ;
+  Plume l'ajoute s'il manque. Gatekeeper le vérifie donc à l'ouverture.
+- Pendant le téléchargement, une petite flèche s'anime à droite de la barre (près de ⋯) ; un clic
+  ouvre la liste. Sans pourcentage : le moteur ne donne pas la progression à Plume.
+- À la fin, le message discret de la barre : « Téléchargé : nom.pdf », cliquable pour afficher le
+  fichier dans le Finder (l'Explorateur sous Windows) ; en cas d'échec, « Échec du
+  téléchargement : nom ».
+- Fenêtre privée : le fichier est enregistré, mais rien n'est noté dans la liste.
+
+### Page des téléchargements
+
+`plume://downloads` (⌥⌘L, Ctrl+J ailleurs, action `open_downloads`, ou « Téléchargements » dans
+le menu ⋯ et le menu Navigation) : les téléchargements terminés, du plus récent au plus ancien,
+avec leur nom, leur taille, leur date et le site d'origine, et une recherche. Au survol : Ouvrir,
+Afficher dans le Finder (le dossier), Retirer de la liste ; « Tout effacer » vide la liste (les
+fichiers restent sur le disque). Un fichier déplacé ou supprimé depuis apparaît barré. Même
+protection que `plume://history` : seule cette page peut lire la liste, et seuls les fichiers de
+la liste peuvent être ouverts.
+
+La liste est un fichier texte, `downloads.txt`, à côté de `history.txt` (1 000 téléchargements au
+plus).
+
+Limites : le moteur (wry) signale seulement le début et la fin d'un téléchargement. Pas de
+progression, pas de taille annoncée à l'avance, et pas d'annulation d'un téléchargement en cours.
 
 ## Historique et suggestions
 
