@@ -8,6 +8,12 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 ### Ajouté
 - ⌘N (Ctrl+N ailleurs, action `new_window`) : nouvelle fenêtre normale, avec un nouvel onglet en
   mode saisie ; aussi dans le menu Fichier et le menu ⋯.
+- Téléchargements détaillés : anneau de progression dans la barre (animé si la taille est
+  inconnue) et îlot des téléchargements en cours et récents (« 12,4 Mo sur 80 Mo », vitesse,
+  temps restant, Annuler, Ouvrir, Afficher dans le dossier) ; en cours aussi dans
+  `plume://downloads`, en direct. Progression lue auprès du moteur (`WKDownload` sur macOS,
+  WebView2 sous Windows), rafraîchie 4 fois par seconde au plus, seulement pendant un
+  téléchargement.
 
 ## [0.1.0] - 2026-12-13
 
