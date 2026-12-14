@@ -329,6 +329,7 @@ suivants dans le menu « Autres raccourcis ».
 | `open_history` | `cmd+y` | `ctrl+h` |
 | `open_downloads` | `cmd+alt+l` | `ctrl+j` |
 | `autofill_passwords` | `cmd+alt+p` | (n'existe pas) |
+| `check_updates` | aucun | aucun (Windows ; n'existe pas sous Linux) |
 
 ## Précédent et suivant
 
@@ -380,12 +381,77 @@ actif ; ⇧⌘B y ajoute une exception temporaire, sans toucher à `allowlist.tx
 
 ## Pages internes
 
-Les pages `plume://` (nouvel onglet, réglages, historique, téléchargements) ne s'ouvrent que depuis Plume lui-même : barre
+Les pages `plume://` (nouvel onglet, réglages, historique, téléchargements, mise à jour) ne s'ouvrent que depuis Plume lui-même : barre
 d'adresse, menu, raccourcis, boutons, ou une autre page `plume://`. Un site web ne peut pas y
 mener, ni par un lien, une redirection, `window.location`, un formulaire, `window.open` ou un
 cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
 aussi d'être affichées dans un cadre. Les liens qui ouvrent une nouvelle fenêtre
 (`target=_blank`, `window.open`) s'ouvrent dans un nouvel onglet.
+
+## Mises à jour
+
+Plume se met à jour tout seul sur macOS et Windows, mais jamais sans votre accord.
+
+- **Quand** : au lancement, au plus une fois par 24 h (puis toutes les 24 h si Plume reste
+  ouvert). Aussi avec « Rechercher des mises à jour… », dans le menu Plume (macOS), le menu
+  Fichier (Windows) et le menu ⋯ (action `check_updates`).
+- **Quoi** (`auto-update`) : `notify` (défaut) affiche « Plume x.y.z est disponible » dans la
+  barre ; `download` la télécharge et la vérifie en arrière-plan, puis affiche « Plume x.y.z est
+  prête » ; `off` ne cherche jamais tout seul.
+- **Installation** : un clic sur le message ouvre `plume://update`, avec les notes de version.
+  Seul son bouton « Redémarrer pour mettre à jour » installe : Plume se ferme, se remplace et se
+  relance (« Plume x.y.z est installée »).
+- **macOS** : Plume.app est remplacée là où elle est installée, d'un seul coup (l'ancienne
+  version reste intacte en cas d'échec). Dans un dossier où votre compte n'a pas le droit
+  d'écrire, macOS demande le mot de passe d'un administrateur ; en cas de refus, le `.dmg` est
+  ouvert pour une installation à la main. La signature ad hoc de la nouvelle app est gardée.
+- **Windows** : `plume.exe` est renommé `plume.exe.old` pendant qu'il tourne, le nouveau prend sa
+  place (l'ancien est remis en cas d'échec), et `plume.exe.old` est supprimé au lancement suivant.
+  Sans droit d'écriture dans son dossier, le nouveau `plume.exe` est montré pour un remplacement
+  à la main.
+
+### Sécurité
+
+- Chaque release contient un manifeste `plume-update.txt` (version, fichier de chaque plateforme,
+  notes) ; le manifeste, le `.dmg` et le `.zip` sont signés en ed25519, au format minisign
+  (`*.minisig`). La clé publique (`assets/update-key.pub`) est intégrée à Plume, qui refuse tout
+  fichier mal signé. Le commentaire signé (« plume x.y.z fichier ») lie chaque signature à son
+  fichier et à sa version.
+- HTTPS seulement, depuis `github.com` et ses serveurs de fichiers
+  (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`), redirections
+  comprises. Jamais une version inférieure ou égale à celle installée.
+- Le dépôt doit être **public** : les fichiers d'une release d'un dépôt privé ne sont pas
+  téléchargeables sans compte GitHub.
+- Vérifier une signature à la main : `minisign -Vm Plume-x.y.z-macos.dmg -p assets/update-key.pub`.
+
+### Clé de signature
+
+La clé privée est dans le secret GitHub `PLUME_SIGNING_KEY` (PKCS#8 PEM) ; elle n'est jamais dans
+le dépôt. Si elle est perdue, plus aucune mise à jour ne pourra être signée : il faudrait une
+nouvelle clé et une installation à la main de la version qui l'intègre. Gardez-en une copie hors
+ligne (voir la note de release). Nouvelle paire, si besoin : `node scripts/make-update-key.mjs
+<fichier>`, puis `gh secret set PLUME_SIGNING_KEY < <fichier>`.
+
+### Tester sans publier
+
+Deux variables d'environnement, pour les essais seulement :
+
+- `PLUME_PRETEND_VERSION=0.0.1` : Plume se croit plus ancien (la mise à jour reste vérifiée) ;
+- `PLUME_UPDATE_URL=http://127.0.0.1:8765/` : cherche les fichiers sur ce serveur local au lieu
+  de GitHub. Seuls `127.0.0.1` et `localhost` sont acceptés ; les signatures sont vérifiées
+  comme d'habitude.
+
+1. Lancer le workflow Release à la main (Actions › Release › Run workflow) : il construit et
+   signe tout, sans rien publier.
+2. Récupérer ses fichiers (un dossier par artefact, regroupés ensuite) :
+   `gh run download <id> -D /tmp/plume-update && cd /tmp/plume-update && mv */* .`
+3. Les servir : `cd /tmp/plume-update && python3 -m http.server 8765 --bind 127.0.0.1`.
+4. Copier une version installée de Plume.app (par exemple dans `~/Desktop/essai/`), puis lancer
+   son exécutable avec les variables :
+   `PLUME_PRETEND_VERSION=0.0.1 PLUME_UPDATE_URL=http://127.0.0.1:8765/ ~/Desktop/essai/Plume.app/Contents/MacOS/plume`.
+5. ⋯ › Rechercher des mises à jour… › Télécharger › Redémarrer pour mettre à jour : la copie
+   d'essai est remplacée et relancée. Modifier un octet du `.dmg` servi doit faire refuser la
+   mise à jour.
 
 ## Mots de passe (macOS)
 
@@ -597,10 +663,15 @@ Linux : copier `png/<n>x<n>/plume.png` dans `~/.local/share/icons/hicolor/<n>x<n
    correspond à `Cargo.toml` et au CHANGELOG, génère `THIRD_PARTY_LICENSES` (cargo-about, `about.toml`,
    `about.hbs`), construit le `.dmg` (runner macOS, `scripts/package-macos`) et le `.zip` (runner
    Windows, `scripts/package-windows.ps1`), puis crée la release GitHub en brouillon avec l'entrée du CHANGELOG.
-3. Vérifier le brouillon sur la page Releases, puis le publier.
+   Avant la release, le job `sign` écrit le manifeste des mises à jour (`plume-update.txt`) et
+   signe le manifeste, le `.dmg` et le `.zip` avec le secret `PLUME_SIGNING_KEY`
+   (`scripts/sign-update.mjs`).
+3. Vérifier le brouillon sur la page Releases, puis le publier. Plume ne voit une version qu'une
+   fois publiée (`releases/latest`), et seulement si le dépôt est public.
 
-Lancé à la main (onglet Actions › Release › Run workflow), le workflow construit tout sans rien
-publier : le `.dmg`, le `.zip` et `THIRD_PARTY_LICENSES` sont dans les artefacts du run.
+Lancé à la main (onglet Actions › Release › Run workflow), le workflow construit et signe tout
+sans rien publier : le `.dmg`, le `.zip`, `THIRD_PARTY_LICENSES`, le manifeste et les
+signatures sont dans les artefacts du run.
 
 ## Licence
 

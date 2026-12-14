@@ -6,6 +6,11 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 ## [Non publié]
 
 ### Ajouté
+- Mises à jour intégrées (macOS et Windows) : recherche au lancement (une fois par 24 h) et par
+  « Rechercher des mises à jour… » ; `auto-update` = notify, download ou off ; page
+  `plume://update` avec les notes de version ; installation seulement sur demande, atomique,
+  puis relance. Fichiers signés en ed25519 (minisign), vérifiés avec la clé intégrée ; HTTPS
+  et GitHub seulement ; jamais de version inférieure ou égale.
 - ⌥⌘P (action `autofill_passwords`, macOS) : sélecteur de mots de passe du système, comme
   Édition > Remplissage automatique > Mots de passe… ; aussi « Remplir un mot de passe… » dans le
   menu ⋯ et le menu Édition.
