@@ -36,6 +36,8 @@ pub(crate) fn action_label(a: Action) -> String {
         Action::ToggleBookmark => BOOKMARK_ADD,
         Action::OpenHistory => "Historique",
         Action::OpenDownloads => "Téléchargements",
+        #[cfg(target_os = "macos")]
+        Action::AutofillPasswords => "Remplir un mot de passe…",
     }
     .into()
 }
@@ -98,6 +100,10 @@ impl Menus {
             ],
         )
         .expect("menu Édition");
+        // Raccourci du sélecteur de mots de passe : macOS ajoute ensuite son propre sous-menu
+        // « Remplissage automatique » à ce menu.
+        #[cfg(target_os = "macos")]
+        let _ = edit.append_items(&[&sep(), &item(Action::AutofillPasswords)]);
         let view = Submenu::with_items(
             "Présentation",
             true,

@@ -118,6 +118,9 @@ pub enum Action {
     ToggleBookmark,
     OpenHistory,
     OpenDownloads,
+    /// Sélecteur de mots de passe du système (Édition > Remplissage automatique), macOS seulement.
+    #[cfg(target_os = "macos")]
+    AutofillPasswords,
 }
 
 const NAMED_ACTIONS: &[(&str, Action)] = &[
@@ -141,6 +144,8 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("toggle_bookmark", Action::ToggleBookmark),
     ("open_history", Action::OpenHistory),
     ("open_downloads", Action::OpenDownloads),
+    #[cfg(target_os = "macos")]
+    ("autofill_passwords", Action::AutofillPasswords),
 ];
 
 impl Action {
@@ -226,6 +231,9 @@ pub fn default_keybinds() -> Vec<String> {
     // Historique : ⌘Y sur macOS (comme Safari), Ctrl+H ailleurs.
     out.push(if cfg!(target_os = "macos") { "cmd+y=open_history" } else { "ctrl+h=open_history" }.into());
     out.push(if cfg!(target_os = "macos") { "cmd+alt+l=open_downloads" } else { "ctrl+j=open_downloads" }.into());
+    if cfg!(target_os = "macos") {
+        out.push("cmd+alt+p=autofill_passwords".into());
+    }
     if cfg!(target_os = "macos") {
         out.push("cmd+shift+]=next_tab".into());
         out.push("cmd+shift+[=previous_tab".into());
@@ -1028,7 +1036,7 @@ pub fn default_config_text() -> String {
          # Actions : new_tab, close_tab, focus_address_bar, next_tab, previous_tab, goto_tab_1 à goto_tab_9,\n\
          # new_window, new_private_window, open_settings, reload_config, toggle_adblock_site, reload, back, forward,\n\
          # zoom_in, zoom_out, zoom_reset, open_menu, toggle_bookmark, open_history,\n\
-         # open_downloads.\n",
+         # open_downloads, autofill_passwords (macOS).\n",
     );
     for k in default_keybinds() {
         out.push_str(&format!("keybind = {k}\n"));

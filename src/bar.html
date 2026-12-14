@@ -602,6 +602,8 @@
       menuEl.append(item(label, '', keep('set:search:' + name), { sub: true, check: name === s.search }));
     menuEl.append(item('Historique', k.open_history, act('act:open_history')),
       item('Téléchargements', k.open_downloads, act('act:open_downloads')),
+      // Sélecteur de mots de passe du système : macOS seulement (clé absente ailleurs).
+      ...('autofill_passwords' in k ? [item('Remplir un mot de passe…', k.autofill_passwords, act('act:autofill_passwords'))] : []),
       item(s.private ? "Enregistrer l'historique (rien en fenêtre privée)" : "Enregistrer l'historique", s.history, keep('set:history:' + (s.history ? 'off' : 'on'))));
     const theme = el('div', 'mrow');
     theme.append(el('span', 'ml', 'Thème'));

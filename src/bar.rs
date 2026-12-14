@@ -292,6 +292,9 @@ impl App {
             Action::OpenDownloads,
             Action::ReloadConfig,
             Action::ToggleBookmark,
+            // Ligne « Remplir un mot de passe… » du menu ⋯ : seulement si l'action existe.
+            #[cfg(target_os = "macos")]
+            Action::AutofillPasswords,
         ]
         .iter()
         .map(|a| {

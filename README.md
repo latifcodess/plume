@@ -322,6 +322,7 @@ suivants dans le menu « Autres raccourcis ».
 | `toggle_bookmark` | `cmd+d` | `ctrl+d` |
 | `open_history` | `cmd+y` | `ctrl+h` |
 | `open_downloads` | `cmd+alt+l` | `ctrl+j` |
+| `autofill_passwords` | `cmd+alt+p` | (n'existe pas) |
 
 ## Précédent et suivant
 
@@ -355,8 +356,9 @@ vide n'affiche rien.
 menu (⋯, ou l'action `open_menu`). Le menu s'affiche par-dessus la page comme l'îlot des
 suggestions et se ferme avec Échap ou un clic à côté ; ↑/↓ et Entrée pour le parcourir au clavier.
 Il propose : nouvel onglet, nouvelle fenêtre, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
-moteur de recherche, historique, téléchargements, thème (système, clair, sombre), réglages, ouvrir ou recharger le
-fichier de configuration, et « À propos de Plume ». Chaque ligne affiche son raccourci actuel
+moteur de recherche, historique, téléchargements, « Remplir un mot de passe… » (macOS), thème
+(système, clair, sombre), réglages, ouvrir ou recharger le fichier de configuration, et « À propos
+de Plume ». Chaque ligne affiche son raccourci actuel
 (d'après les `keybind`). Les deux boutons se masquent avec `show-settings-button` et
 `show-menu-button`.
 
@@ -378,6 +380,15 @@ mener, ni par un lien, une redirection, `window.location`, un formulaire, `windo
 cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
 aussi d'être affichées dans un cadre. Les liens qui ouvrent une nouvelle fenêtre
 (`target=_blank`, `window.open`) s'ouvrent dans un nouvel onglet.
+
+## Mots de passe (macOS)
+
+Plume n'a pas de gestionnaire de mots de passe : il utilise celui du système. Cliquez dans un champ
+de connexion, puis ⌥⌘P (action `autofill_passwords`), « Remplir un mot de passe… » dans le menu ⋯
+ou Édition > Remplissage automatique > Mots de passe… : le sélecteur de l'app Mots de passe
+s'ouvre, Touch ID valide, et l'identifiant choisi est tapé dans le champ. Plume ne voit ni ne garde
+rien. Le choix de l'identifiant est manuel : macOS ne propose pas automatiquement ceux du site
+dans une app autre que Safari. Sous Windows et Linux, l'action n'existe pas.
 
 ## Téléchargements
 

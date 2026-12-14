@@ -556,6 +556,17 @@ impl App {
             Action::OpenSettings => self.handle(win, Msg::OpenSettings),
             Action::OpenHistory => self.handle(win, Msg::OpenHistory),
             Action::OpenDownloads => self.handle(win, Msg::OpenDownloads),
+            #[cfg(target_os = "macos")]
+            Action::AutofillPasswords => {
+                // La commande va au premier répondeur : le webview de la page, et son champ actif.
+                let w = &self.wins[t];
+                if let Some(view) = &w.tabs[w.active].view {
+                    let _ = view.focus();
+                }
+                if !prefs::autofill_passwords() {
+                    w.notice("Remplissage automatique indisponible : cliquez d'abord dans un champ", true);
+                }
+            }
             Action::ReloadConfig => self.reload_config(true),
             Action::ToggleAdblockSite => self.handle(win, Msg::ToggleAdblock),
             Action::Reload | Action::Back | Action::Forward => {

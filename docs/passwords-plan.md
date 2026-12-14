@@ -6,6 +6,18 @@ nouvel identifiant.
 
 Rien n'est codé. Ce document attend un accord avant la première ligne de code.
 
+> **En pause (décision du 14 décembre 2026).** Le menu système Édition > Remplissage automatique >
+> Mots de passe… fonctionne dans Plume. Plume l'expose désormais par l'action
+> `autofill_passwords` (⌥⌘P, menu ⋯), qui envoie la même commande AppKit
+> (`_handleInsertFromPasswordsCommand:`). Le plan B (gestionnaire propre à Plume) n'est pas
+> commencé.
+>
+> **À faire dès macOS 27** : passer à l'API d'AutoFill de WebKit
+> (`WKContentWorldConfiguration.autofillScriptingEnabled`, `API_AVAILABLE(macos(27.0))`). Il
+> faudra vérifier dans la documentation finale ce qu'elle déclenche et quelle source
+> d'identifiants elle utilise, puis prototyper. Le but : suggestions liées au site, sans choix
+> manuel, et remplissage depuis un monde isolé (`WKContentWorld`) invisible pour la page.
+
 ## 1. Enquête
 
 Fait sur la machine de développement, en lecture seule : macOS 26.6.2, SDK de Xcode 27.2, Plume

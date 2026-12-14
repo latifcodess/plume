@@ -6,6 +6,9 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 ## [Non publié]
 
 ### Ajouté
+- ⌥⌘P (action `autofill_passwords`, macOS) : sélecteur de mots de passe du système, comme
+  Édition > Remplissage automatique > Mots de passe… ; aussi « Remplir un mot de passe… » dans le
+  menu ⋯ et le menu Édition.
 - ⌘N (Ctrl+N ailleurs, action `new_window`) : nouvelle fenêtre normale, avec un nouvel onglet en
   mode saisie ; aussi dans le menu Fichier et le menu ⋯.
 - Téléchargements détaillés : anneau de progression dans la barre (animé si la taille est

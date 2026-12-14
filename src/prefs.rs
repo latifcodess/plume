@@ -321,6 +321,17 @@ pub(crate) fn reveal_path(path: &Path) {
     }
 }
 
+/// Ouvre le sélecteur de mots de passe du système, comme Édition > Remplissage automatique >
+/// Mots de passe… : même commande (`_handleInsertFromPasswordsCommand:`, celle de l'item
+/// qu'AppKit ajoute au menu Édition), envoyée au premier répondeur. false : personne ne l'a
+/// traitée (aucun champ actif, ou commande absente de cette version de macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn autofill_passwords() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    unsafe { app.sendAction_to_from(objc2::sel!(_handleInsertFromPasswordsCommand:), None, None) }
+}
+
 /// Ouvre config.txt dans l'éditeur par défaut du système (créé s'il manque).
 pub(crate) fn open_in_editor(path: &Path) {
     if !path.exists() {
