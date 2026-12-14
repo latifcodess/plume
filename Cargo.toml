@@ -6,6 +6,9 @@ license = "MIT"
 
 [dependencies]
 dirs = "7"
+# Vérification des signatures des mises à jour (minisign, ed25519). Aucune dépendance ; ni
+# macOS ni Windows n'offrent ed25519 en API C.
+minisign-verify = "0.3"
 muda = "0.22"
 tao = "0.38.0"
 urlencoding = "2"
@@ -19,7 +22,8 @@ block2 = "0.6"
 miniz_oxide = "0.8"
 objc2 = "0.6"
 # NSProgress : progression des téléchargements (WKDownload).
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSProgress", "NSString", "NSURL", "NSUserDefaults"] }
+# NSURLSession, NSURLRequest, NSURLResponse, NSData : recherche et téléchargement des mises à jour.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSProgress", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSData", "block2"] }
 # Barre au premier plan pendant la saisie (NSView) et double-clic sur la barre (NSWindow) :
 # déjà tiré par wry et muda.
 # NSSavePanel, NSPanel, NSApplication : boîte de dialogue « Enregistrer » (download-ask).
@@ -31,8 +35,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 # Barre au premier plan pendant la saisie (SetWindowPos) : même crate que wry.
 [target.'cfg(target_os = "windows")'.dependencies]
 # Win32_System_Console : AttachConsole, pour --show-default-config sans fenêtre de console.
+# Win32_Networking_WinHttp : recherche et téléchargement des mises à jour.
 # Win32_UI_Controls_Dialogs : GetSaveFileNameW, boîte de dialogue « Enregistrer » (download-ask).
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Console", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 # Événement HistoryChanged (flèches précédent/suivant après pushState) : même version que wry.
 webview2-com = "0.39"
 

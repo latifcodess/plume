@@ -9,6 +9,8 @@ mod downloads;
 mod guard;
 mod history;
 mod history_page;
+#[allow(dead_code)] // branché avec l'interface des mises à jour
+mod http;
 mod library;
 mod menu;
 mod prefs;
@@ -16,6 +18,8 @@ mod progress;
 mod private;
 mod settings;
 mod style;
+#[allow(dead_code)] // branché avec l'interface des mises à jour
+mod update;
 mod watch;
 mod window;
 
