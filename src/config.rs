@@ -103,6 +103,7 @@ pub enum Action {
     NextTab,
     PreviousTab,
     GotoTab(u8),
+    NewWindow,
     NewPrivateWindow,
     OpenSettings,
     ReloadConfig,
@@ -125,6 +126,7 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("focus_address_bar", Action::FocusAddressBar),
     ("next_tab", Action::NextTab),
     ("previous_tab", Action::PreviousTab),
+    ("new_window", Action::NewWindow),
     ("new_private_window", Action::NewPrivateWindow),
     ("open_settings", Action::OpenSettings),
     ("reload_config", Action::ReloadConfig),
@@ -205,6 +207,7 @@ pub fn default_keybinds() -> Vec<String> {
         ("t", "new_tab"),
         ("w", "close_tab"),
         ("l", "focus_address_bar"),
+        ("n", "new_window"),
         ("shift+n", "new_private_window"),
         ("comma", "open_settings"),
         ("shift+comma", "reload_config"),
@@ -1023,7 +1026,7 @@ pub fn default_config_text() -> String {
         "\n# --- Raccourcis ---\n\n# keybind = <touches>=<action>, répétable. Modificateurs : cmd (ou super), ctrl, alt, shift.\n\
          # <touches>=unbind retire un raccourci par défaut ; « keybind = clear » les retire tous.\n\
          # Actions : new_tab, close_tab, focus_address_bar, next_tab, previous_tab, goto_tab_1 à goto_tab_9,\n\
-         # new_private_window, open_settings, reload_config, toggle_adblock_site, reload, back, forward,\n\
+         # new_window, new_private_window, open_settings, reload_config, toggle_adblock_site, reload, back, forward,\n\
          # zoom_in, zoom_out, zoom_reset, open_menu, toggle_bookmark, open_history,\n\
          # open_downloads.\n",
     );

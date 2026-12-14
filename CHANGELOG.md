@@ -3,6 +3,12 @@
 Les changements notables de Plume. Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) ;
 versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [Non publié]
+
+### Ajouté
+- ⌘N (Ctrl+N ailleurs, action `new_window`) : nouvelle fenêtre normale, avec un nouvel onglet en
+  mode saisie ; aussi dans le menu Fichier et le menu ⋯.
+
 ## [0.1.0] - 2026-12-13
 
 Première version publique : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du

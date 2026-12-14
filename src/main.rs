@@ -147,8 +147,9 @@ struct App {
     flush_at: Option<Instant>,
     /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
     pending_notice: Option<String>,
-    /// Fenêtres privées demandées : créées par la boucle (qui a accès à la cible tao).
-    want_private: usize,
+    /// Nouvelles fenêtres demandées (`true` = privée) : créées par la boucle (qui a accès à la
+    /// cible tao).
+    want_windows: Vec<bool>,
     /// Thèmes et ui-css lus, avec leur date de modification (rechargement à chaud).
     watched: Vec<(PathBuf, Option<SystemTime>)>,
     /// Zoom mémorisé par site (remember-zoom).
@@ -389,7 +390,8 @@ impl App {
                     self.zooms.set(&host, tab.zoom, self.cfg.default_zoom);
                 }
             }
-            Action::NewPrivateWindow => self.want_private += 1,
+            Action::NewWindow => self.want_windows.push(false),
+            Action::NewPrivateWindow => self.want_windows.push(true),
             Action::ToggleBookmark => self.toggle_bookmark(t),
             Action::OpenMenu => {
                 let bar = &self.wins[t].bar;
@@ -693,7 +695,7 @@ fn main() -> wry::Result<()> {
         next_check: Instant::now() + UNLOAD_CHECK,
         flush_at: None,
         pending_notice: warnings_notice(&warnings),
-        want_private: 0,
+        want_windows: Vec::new(),
         watched: watched_files(&cfg),
         zooms: SiteZoom::load(),
         geometry: None,
@@ -773,11 +775,10 @@ fn main() -> wry::Result<()> {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                // Nouvelle fenêtre privée : premier onglet sur la page d'accueil, barre en saisie.
-                while app.want_private > 0 {
-                    app.want_private -= 1;
+                // Nouvelle fenêtre (privée ou non) : premier onglet sur la page d'accueil, barre en saisie.
+                for private in std::mem::take(&mut app.want_windows) {
                     let (id, home) = (app.new_id(), app.cfg.homepage.clone());
-                    match create_window(target, &app.shared, &app.menus.menu, id, &home, Some(Private::new())) {
+                    match create_window(target, &app.shared, &app.menus.menu, id, &home, private.then(Private::new)) {
                         Ok(mut w) => {
                             w.apply_theme(&app.cfg);
                             w.edit_on_ready = true;
@@ -787,7 +788,7 @@ fn main() -> wry::Result<()> {
                             app.wins.push(w);
                             app.sync_menu();
                         }
-                        Err(e) => eprintln!("plume: impossible d'ouvrir une fenêtre privée : {e}"),
+                        Err(e) => eprintln!("plume: impossible d'ouvrir une nouvelle fenêtre : {e}"),
                     }
                 }
             }
@@ -841,6 +842,7 @@ mod tests {
         use crate::{bar::parse_ipc, config::Action, settings::Setting};
         assert!(matches!(parse_ipc("act:zoom_in"), Some(Msg::Action(Action::ZoomIn))));
         assert!(matches!(parse_ipc("act:new_private_window"), Some(Msg::Action(Action::NewPrivateWindow))));
+        assert!(matches!(parse_ipc("act:new_window"), Some(Msg::Action(Action::NewWindow))));
         assert!(parse_ipc("act:rm -rf").is_none());
         assert!(matches!(parse_ipc("set:theme:dark"), Some(Msg::Settings(Setting::Theme(t))) if t == "dark"));
         assert!(matches!(parse_ipc("set:search:ecosia"), Some(Msg::Settings(Setting::Search(_)))));

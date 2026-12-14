@@ -310,6 +310,7 @@ suivants dans le menu « Autres raccourcis ».
 | `focus_address_bar` | `cmd+l` | `ctrl+l` |
 | `next_tab`, `previous_tab` | `cmd+shift+]`, `cmd+shift+[` | `ctrl+tab`, `ctrl+shift+tab` |
 | `goto_tab_1` … `goto_tab_9` | `cmd+1` … `cmd+9` | `ctrl+1` … `ctrl+9` |
+| `new_window` | `cmd+n` | `ctrl+n` |
 | `new_private_window` | `cmd+shift+n` | `ctrl+shift+n` |
 | `open_settings` | `cmd+comma` | `ctrl+comma` |
 | `reload_config` | `cmd+shift+comma` | `ctrl+shift+comma` |
@@ -353,7 +354,7 @@ vide n'affiche rien.
 À droite de la barre, après le « + » : un bouton réglages (ouvre `plume://settings`) et un bouton
 menu (⋯, ou l'action `open_menu`). Le menu s'affiche par-dessus la page comme l'îlot des
 suggestions et se ferme avec Échap ou un clic à côté ; ↑/↓ et Entrée pour le parcourir au clavier.
-Il propose : nouvel onglet, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
+Il propose : nouvel onglet, nouvelle fenêtre, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
 moteur de recherche, historique, téléchargements, thème (système, clair, sombre), réglages, ouvrir ou recharger le
 fichier de configuration, et « À propos de Plume ». Chaque ligne affiche son raccourci actuel
 (d'après les `keybind`). Les deux boutons se masquent avec `show-settings-button` et

@@ -21,6 +21,7 @@ pub(crate) fn action_label(a: Action) -> String {
         Action::NextTab => "Onglet suivant",
         Action::PreviousTab => "Onglet précédent",
         Action::GotoTab(n) => return format!("Onglet {n}"),
+        Action::NewWindow => "Nouvelle fenêtre",
         Action::NewPrivateWindow => "Nouvelle fenêtre privée",
         Action::OpenSettings => "Réglages…",
         Action::ReloadConfig => "Recharger la configuration",
@@ -64,6 +65,7 @@ impl Menus {
             true,
             &[
                 &item(Action::NewTab),
+                &item(Action::NewWindow),
                 &item(Action::NewPrivateWindow),
                 &item(Action::CloseTab),
                 &sep(),

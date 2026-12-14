@@ -279,6 +279,7 @@ impl App {
         let blocker = &self.shared.blocker;
         let keys: Vec<String> = [
             Action::NewTab,
+            Action::NewWindow,
             Action::NewPrivateWindow,
             Action::ZoomIn,
             Action::ZoomOut,

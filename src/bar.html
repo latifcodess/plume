@@ -552,6 +552,7 @@
     menuEl.textContent = '';
     menuEl.append(
       item('Nouvel onglet', k.new_tab, () => { closeMenu(); newTab(); }),
+      item('Nouvelle fenêtre', k.new_window, act('act:new_window')),
       item('Nouvelle fenêtre privée', k.new_private_window, act('act:new_private_window')),
       el('hr'),
       item(s.bookmarked ? 'Retirer des favoris' : 'Ajouter aux favoris', k.toggle_bookmark, act('act:toggle_bookmark'), { disabled: !s.bookmarkable }));
