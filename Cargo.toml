@@ -18,13 +18,15 @@ block2 = "0.6"
 # Décompression de la liste de blocage (déjà tirée par muda → png).
 miniz_oxide = "0.8"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSString", "NSURL", "NSUserDefaults"] }
+# NSProgress : progression des téléchargements (WKDownload).
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSProgress", "NSString", "NSURL", "NSUserDefaults"] }
 # Barre au premier plan pendant la saisie (NSView) et double-clic sur la barre (NSWindow) :
 # déjà tiré par wry et muda.
 # NSSavePanel, NSPanel, NSApplication : boîte de dialogue « Enregistrer » (download-ask).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 # Fenêtres privées : un magasin de données non persistant partagé par les onglets d'une fenêtre.
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+# WKDownload : progression et annulation des téléchargements.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKDownload", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 # Barre au premier plan pendant la saisie (SetWindowPos) : même crate que wry.
 [target.'cfg(target_os = "windows")'.dependencies]

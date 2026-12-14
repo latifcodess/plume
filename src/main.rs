@@ -12,6 +12,7 @@ mod history_page;
 mod library;
 mod menu;
 mod prefs;
+mod progress;
 mod private;
 mod settings;
 mod style;
@@ -109,6 +110,8 @@ enum Msg {
     DownloadStarted(u32, String, PathBuf),
     /// Téléchargement terminé : URL, fichier (absent en cas d'échec), réussite.
     DownloadDone(String, Option<PathBuf>, bool),
+    /// Annule le téléchargement en cours (identifiant de `ActiveDownload`).
+    CancelDownload(u64),
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -162,10 +165,13 @@ struct App {
     downloads: downloads::Downloads,
     /// Téléchargements en cours, dans l'ordre de lancement.
     active_downloads: Vec<ActiveDownload>,
+    /// Identifiant du prochain téléchargement (barre, page).
+    next_download: u64,
 }
 
 /// Téléchargement en cours : de quoi le retrouver à la fin (wry ne donne que l'URL et le fichier).
 struct ActiveDownload {
+    id: u64,
     url: String,
     path: PathBuf,
     /// Fenêtre qui l'a lancé (indicateur et message de fin).
@@ -174,6 +180,29 @@ struct ActiveDownload {
     origin: String,
     /// Lancé depuis une fenêtre privée : rien n'est noté dans la liste.
     private: bool,
+    /// Octets reçus et taille annoncée (progress.rs), au dernier relevé.
+    received: u64,
+    total: Option<u64>,
+    /// Débit lissé (octets par seconde) et dernier relevé.
+    speed: f64,
+    sampled: Instant,
+    /// Annulé à la demande : message « annulé », pas « échec ».
+    cancelled: bool,
+}
+
+impl ActiveDownload {
+    /// Nouveau relevé : octets reçus, total, débit lissé (moyenne exponentielle, pour une
+    /// vitesse et un temps restant qui ne sautent pas à chaque relevé).
+    fn update(&mut self, sample: progress::Sample, now: Instant) {
+        let dt = now.duration_since(self.sampled).as_secs_f64();
+        if dt >= 0.1 {
+            let rate = sample.received.saturating_sub(self.received) as f64 / dt;
+            self.speed = if self.speed == 0.0 { rate } else { 0.7 * self.speed + 0.3 * rate };
+            self.sampled = now;
+        }
+        self.received = sample.received;
+        self.total = sample.total.or(self.total);
+    }
 }
 
 impl App {
@@ -275,17 +304,29 @@ impl App {
         let path = path.or_else(|| active.as_ref().map(|d| d.path.clone()));
         if let Some(p) = &path {
             self.shared.downloads.pending.borrow_mut().retain(|(_, q)| q != p);
+            progress::forget(p);
         }
         self.sync_download_indicators();
         // Message dans la fenêtre qui l'a lancé (sinon celle au premier plan).
         let t = active.as_ref().and_then(|d| self.wins.iter().position(|w| Some(w.id()) == d.win)).or_else(|| self.target(None));
-        let (Some(path), true) = (path.clone(), ok) else {
-            eprintln!("plume: échec du téléchargement de {url}");
+        let cancelled = active.as_ref().is_some_and(|d| d.cancelled);
+        let (Some(path), true, false) = (path.clone(), ok, cancelled) else {
             let name = path
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| downloads::sanitize(url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("")));
+            if cancelled {
+                // Fichier partiel : nom réservé par Plume pour ce téléchargement, retiré.
+                if let Some(p) = path.filter(|p| p.is_file()) {
+                    let _ = std::fs::remove_file(p);
+                }
+                if let Some(t) = t {
+                    self.wins[t].notice(&format!("Téléchargement annulé : {name}"), false);
+                }
+                return;
+            }
+            eprintln!("plume: échec du téléchargement de {url}");
             if let Some(t) = t {
                 self.wins[t].notice(&format!("Échec du téléchargement : {name}"), true);
             }
@@ -312,6 +353,28 @@ impl App {
             path: path.to_string_lossy().into_owned(),
         });
         self.send_downloads();
+    }
+
+    /// Relève la progression de chaque téléchargement en cours (progress.rs).
+    fn poll_downloads(&mut self, now: Instant) {
+        for d in &mut self.active_downloads {
+            if let Some(s) = progress::sample(&d.path) {
+                d.update(s, now);
+            }
+        }
+    }
+
+    /// Annulation demandée (barre ou page). La fin arrive ensuite par DownloadDone.
+    fn cancel_download(&mut self, id: u64) {
+        let Some(d) = self.active_downloads.iter_mut().find(|d| d.id == id) else { return };
+        if progress::cancel(&d.path) {
+            d.cancelled = true;
+            return;
+        }
+        let win = d.win;
+        if let Some(t) = self.target(win) {
+            self.wins[t].notice("Ce téléchargement ne peut pas être annulé", true);
+        }
     }
 
     /// Indicateur de la barre : téléchargements en cours lancés depuis chaque fenêtre.
@@ -599,12 +662,30 @@ impl App {
                 let origin = adblock::host(page).or_else(|| adblock::host(url.trim_start_matches("blob:"))).unwrap_or_default();
                 let origin = origin.strip_prefix("www.").unwrap_or(&origin).to_owned();
                 let win = win.map(|w| (w.id(), w.private.is_some()));
-                self.active_downloads.push(ActiveDownload { url, path, win: win.map(|w| w.0), origin, private: win.is_some_and(|w| w.1) });
+                self.next_download += 1;
+                self.active_downloads.push(ActiveDownload {
+                    id: self.next_download,
+                    url,
+                    path,
+                    win: win.map(|w| w.0),
+                    origin,
+                    private: win.is_some_and(|w| w.1),
+                    received: 0,
+                    total: None,
+                    speed: 0.0,
+                    sampled: Instant::now(),
+                    cancelled: false,
+                });
+                self.poll_downloads(Instant::now());
                 self.sync_download_indicators();
                 return;
             }
             Msg::DownloadDone(url, path, ok) => {
                 self.download_done(&url, path, ok);
+                return;
+            }
+            Msg::CancelDownload(id) => {
+                self.cancel_download(id);
                 return;
             }
             Msg::Title(id, title) => {
@@ -690,6 +771,7 @@ fn main() -> wry::Result<()> {
         history: History::load(data_dir().map(|d| d.join("history.txt"))),
         downloads: downloads::Downloads::load(data_dir().map(|d| d.join("downloads.txt"))),
         active_downloads: Vec::new(),
+        next_download: 0,
         bookmarks: Bookmarks::load(config_dir.as_ref().map(|d| d.join("bookmarks.txt"))),
         menus,
         next_check: Instant::now() + UNLOAD_CHECK,
@@ -800,6 +882,33 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::bar::js_str;
+    use super::{ActiveDownload, Duration, Instant, PathBuf, progress};
+
+    #[test]
+    fn download_speed() {
+        let t0 = Instant::now();
+        let mut d = ActiveDownload {
+            id: 1,
+            url: String::new(),
+            path: PathBuf::new(),
+            win: None,
+            origin: String::new(),
+            private: false,
+            received: 0,
+            total: None,
+            speed: 0.0,
+            sampled: t0,
+            cancelled: false,
+        };
+        d.update(progress::Sample { received: 1_000_000, total: Some(4_000_000) }, t0 + Duration::from_secs(1));
+        assert_eq!((d.received, d.total, d.speed), (1_000_000, Some(4_000_000), 1_000_000.0));
+        // Lissé : 0,7 × 1 Mo/s + 0,3 × 2 Mo/s ; le total reste connu si le relevé ne le redonne pas.
+        d.update(progress::Sample { received: 3_000_000, total: None }, t0 + Duration::from_secs(2));
+        assert_eq!((d.total, d.speed.round()), (Some(4_000_000), 1_300_000.0));
+        // Relevés trop rapprochés : octets à jour, débit inchangé.
+        d.update(progress::Sample { received: 3_100_000, total: None }, t0 + Duration::from_millis(2050));
+        assert_eq!((d.received, d.speed.round()), (3_100_000, 1_300_000.0));
+    }
 
     #[test]
     fn js_str_escapes() {
@@ -843,6 +952,8 @@ mod tests {
         assert!(matches!(parse_ipc("act:zoom_in"), Some(Msg::Action(Action::ZoomIn))));
         assert!(matches!(parse_ipc("act:new_private_window"), Some(Msg::Action(Action::NewPrivateWindow))));
         assert!(matches!(parse_ipc("act:new_window"), Some(Msg::Action(Action::NewWindow))));
+        assert!(matches!(parse_ipc("dl-cancel:12"), Some(Msg::CancelDownload(12))));
+        assert!(parse_ipc("dl-cancel:x").is_none());
         assert!(parse_ipc("act:rm -rf").is_none());
         assert!(matches!(parse_ipc("set:theme:dark"), Some(Msg::Settings(Setting::Theme(t))) if t == "dark"));
         assert!(matches!(parse_ipc("set:search:ecosia"), Some(Msg::Settings(Setting::Search(_)))));

@@ -94,6 +94,7 @@ pub(crate) fn parse_ipc(body: &str) -> Option<Msg> {
         _ if body == "page" => Msg::FocusPage,
         _ if body == "about" => Msg::About,
         _ if body == "dl-reveal" => Msg::RevealDownload,
+        Some(("dl-cancel", id)) => Msg::CancelDownload(id.parse().ok()?),
         _ => return None,
     })
 }

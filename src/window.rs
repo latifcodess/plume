@@ -198,6 +198,8 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 let Some(dest) = prefs.destination(&url, path) else { return false };
                 prefs.pending.borrow_mut().push((url.clone(), dest.clone()));
                 *path = dest.clone();
+                #[cfg(target_os = "macos")]
+                crate::progress::started(&dest); // WKDownload noté avec son fichier
                 let _ = proxy.send_event(Ev(None, Msg::DownloadStarted(id, url, dest)));
                 true
             }
@@ -250,6 +252,11 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
         None => view,
     };
     let view = view.build_as_child(window)?;
+    // Progression des téléchargements : wry ne la donne pas (voir progress.rs).
+    #[cfg(target_os = "macos")]
+    crate::progress::install();
+    #[cfg(target_os = "windows")]
+    crate::progress::watch(&view);
     hook.bind(&view);
     let watch = watch::watch(&view, proxy, id);
     Ok((view, guard, watch))
