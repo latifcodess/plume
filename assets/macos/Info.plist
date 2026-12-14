@@ -27,5 +27,10 @@
 	<string>plume</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- Items ajoutés par macOS (Remplissage automatique, Outils d'écriture, Dictée, Emoji et
+	     symboles…) dans la langue du système : Plume n'a pas de dossier .lproj, sans cette clé
+	     AppKit les affiche dans la langue de développement par défaut (anglais). -->
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
 </dict>
 </plist>

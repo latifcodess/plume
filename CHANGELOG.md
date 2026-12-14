@@ -18,6 +18,10 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
   WebView2 sous Windows), rafraîchie 4 fois par seconde au plus, seulement pendant un
   téléchargement.
 
+### Corrigé
+- macOS : les items ajoutés par le système aux menus (Remplissage automatique, Outils
+  d'écriture, Dictée, Emoji et symboles) s'affichent dans la langue du système, plus en anglais.
+
 ## [0.1.0] - 2026-12-13
 
 Première version publique : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du
