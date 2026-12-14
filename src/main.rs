@@ -11,6 +11,8 @@ mod history;
 mod history_page;
 #[allow(dead_code)] // branché avec l'interface des mises à jour
 mod http;
+#[allow(dead_code)] // branché avec l'interface des mises à jour
+mod install;
 mod library;
 mod menu;
 mod prefs;
