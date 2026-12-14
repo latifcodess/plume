@@ -388,8 +388,6 @@ pub(crate) struct Win {
     pub(crate) private: Option<Private>,
     /// Passer en mode saisie dès que la barre est prête (nouvelle fenêtre privée).
     pub(crate) edit_on_ready: bool,
-    /// Dernier fichier téléchargé depuis cette fenêtre (clic sur « Téléchargé : … »).
-    pub(crate) last_download: Option<PathBuf>,
 }
 
 impl Win {
@@ -663,7 +661,6 @@ pub(crate) fn create_window(
         fullscreen: false,
         private,
         edit_on_ready: false,
-        last_download: None,
     })
 }
 

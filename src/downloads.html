@@ -51,6 +51,17 @@
   .r button:hover { color: var(--fg); background: var(--on); }
   .r:hover button, .r button:focus-visible { visibility: visible; }
   .r.gone .live { display: none; }
+  /* En cours : au-dessus de la liste, avec une fine barre de progression et « Annuler »
+     toujours visible. Mis à jour sur place (environ 4 fois par seconde). */
+  #active:empty { display: none; }
+  #active { margin-bottom: 16px; }
+  #active h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .a .db { height: 3px; margin-top: 5px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .a .db i { display: block; height: 100%; width: var(--p, 0%); background: var(--accent); border-radius: 2px; transition: width .25s linear; }
+  .a .db.spin i { width: 30%; animation: bar 1.2s ease-in-out infinite; }
+  @keyframes bar { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) { .a .db i { transition: none; } .a .db.spin i { animation: none; } }
+  .a button { visibility: visible; }
   #empty { padding: 24px 0; }
 </style><style>/*CSS*/</style></head>
 <body><main>
@@ -61,6 +72,7 @@
     <button id="clear" class="danger">Tout effacer</button>
     <span id="confirm"><button id="cancel">Annuler</button><button id="confirm-clear" class="danger">Effacer la liste</button></span>
   </div>
+  <div id="active"></div>
   <div id="list"></div>
   <p class="hint" id="empty"></p>
 </main>
@@ -79,7 +91,7 @@
     const units = ['octets', 'Ko', 'Mo', 'Go', 'To'];
     let i = 0;
     while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-    return (i ? n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 ? 1 : 0 }) : n) + ' ' + units[i];
+    return (i ? n.toLocaleString('fr-FR', { maximumFractionDigits: n < 100 ? 1 : 0 }) : n) + ' ' + units[i];
   };
   const date = t => {
     const d = new Date(t * 1000), now = new Date();
@@ -117,6 +129,38 @@
     $('list').textContent = '';
     $('list').append(frag);
     $('empty').textContent = items.length === 0 ? 'Aucun téléchargement.' : shown.length === 0 ? 'Aucun fichier ne correspond.' : '';
+  };
+
+  // active([[id, nom, texte, état, part reçue ou -1]…]) : téléchargements en cours, envoyés par
+  // Rust pendant qu'ils avancent. Lignes gardées d'un appel à l'autre : un clic sur « Annuler »
+  // n'est pas perdu.
+  const live = new Map();
+  window.active = rows => {
+    const box = $('active'), seen = new Set();
+    if (rows.length && !box.firstChild) box.append(el('h2', '', 'En cours'));
+    for (const [id, name, text, , frac] of rows) {
+      seen.add(id);
+      let r = live.get(id);
+      if (!r) {
+        r = el('div', 'r a');
+        const n = el('div', 'n');
+        const bar = el('div', 'db');
+        bar.append(el('i'));
+        n.append(el('div', 'f'), el('div', 'm'), bar);
+        const cancel = el('button', '', 'Annuler');
+        cancel.addEventListener('click', () => send('cancel:' + id));
+        r.append(n, cancel);
+        live.set(id, r);
+        box.append(r);
+      }
+      r.querySelector('.f').textContent = name;
+      r.querySelector('.m').textContent = text;
+      const bar = r.querySelector('.db');
+      bar.classList.toggle('spin', frac < 0);
+      if (frac >= 0) bar.style.setProperty('--p', (frac * 100).toFixed(1) + '%');
+    }
+    for (const [id, r] of live) if (!seen.has(id)) { r.remove(); live.delete(id); }
+    if (!rows.length) box.textContent = '';
   };
 
   // load(état) : appelé par Rust au chargement et après chaque changement.

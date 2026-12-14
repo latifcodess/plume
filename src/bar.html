@@ -125,13 +125,18 @@
   #typed { color: transparent; }
   #rest { color: var(--muted); }
   html.edit #tabs, html.edit #new, html.edit #gear, html.edit #more, html.edit #note, html.edit #dl { display: none; }
-  /* Téléchargement en cours : flèche qui descend doucement, sans pourcentage (wry ne donne pas la
-     progression). Masqué quand rien n'est en cours. */
+  /* Téléchargements : anneau qui se remplit (part reçue), ou arc qui tourne si la taille est
+     inconnue. Visible pendant un téléchargement et une minute après, ou tant que l'îlot est
+     ouvert. */
   #dl { display: none; }
   #dl.on { display: grid; }
-  #dl .arrow { animation: dl 1.4s ease-in-out infinite; }
-  @keyframes dl { 0%, 100% { transform: translateY(-1.5px); opacity: .55; } 50% { transform: translateY(1.5px); opacity: 1; } }
-  @media (prefers-reduced-motion: reduce) { #dl .arrow { animation: none; } }
+  #dl.on.open { color: var(--fg); opacity: 1; }
+  #dl .track { opacity: .22; }
+  #dl .ring { stroke: var(--accent); stroke-dasharray: var(--p, 0) 100; transform: rotate(-90deg); transform-origin: 8px 8px; transition: stroke-dasharray .25s linear; }
+  #dl:not(.busy):not(.spin) .ring, #dl:not(.busy):not(.spin) .track { display: none; }
+  #dl.spin .ring { stroke-dasharray: 25 100; transition: none; animation: dlspin 1s linear infinite; }
+  @keyframes dlspin { to { transform: rotate(270deg); } }
+  @media (prefers-reduced-motion: reduce) { #dl.spin .ring { animation: none; } #dl .ring { transition: none; } }
   #more.on { color: var(--fg); opacity: 1; }
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
@@ -174,7 +179,7 @@
   mark { background: none; color: inherit; font-weight: 500; }
 
   /* Menu ⋯ : îlot sous le bouton, même mécanisme et même style que les suggestions. */
-  #menu {
+  #menu, #dlpanel {
     /* Hauteur max. d'après la FENÊTRE (--win-h, envoyée par Rust), pas 100vh : la webview de
        la barre ne fait que la hauteur de la barre tant que le menu n'est pas ouvert. */
     display: none; position: fixed; top: calc(var(--bar-h) + 6px); right: var(--mr, 8px); width: 280px;
@@ -183,10 +188,32 @@
     font-size: calc(var(--font-size) + 1px); border: 1px solid var(--island-line, var(--bar-line, var(--line)));
     border-radius: var(--menu-radius, 12px); box-shadow: 0 6px 18px rgb(0 0 0 / .07);
   }
-  @media (prefers-color-scheme: dark) { #menu { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
+  @media (prefers-color-scheme: dark) { #menu, #dlpanel { box-shadow: 0 6px 18px rgb(0 0 0 / .3); } }
   html.menu #menu { display: block; }
-  #menu::-webkit-scrollbar { display: none; } /* défile si la fenêtre est trop basse, sans barre */
-  #menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
+  #menu::-webkit-scrollbar, #dlpanel::-webkit-scrollbar { display: none; } /* défile si la fenêtre est trop basse, sans barre */
+  #menu hr, #dlpanel hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
+  /* Îlot des téléchargements : même boîte que le menu ⋯, sous son bouton. Une ligne par
+     fichier : nom, texte gris (« 12,4 Mo sur 80 Mo · 1,2 Mo/s · 1 min restante »), fine barre
+     de progression, et ses actions. */
+  #dlpanel { width: 330px; }
+  html.dlopen #dlpanel { display: block; }
+  html.edit #dlpanel { display: none; }
+  .dr { display: flex; align-items: center; gap: 6px; padding: 6px 4px 6px 10px; border-radius: 8px; }
+  .dr .dn { flex: 1; min-width: 0; }
+  .dr .df, .dr .dm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dr .dm { color: var(--muted); font-size: var(--font-size); font-variant-numeric: tabular-nums; }
+  .dr.failed .dm { color: var(--danger, #c0392b); }
+  .dr .db { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .dr .db i { display: block; height: 100%; width: var(--p, 0%); background: var(--accent); border-radius: 2px; transition: width .25s linear; }
+  .dr .db.spin i { width: 30%; animation: dlbar 1.2s ease-in-out infinite; }
+  @keyframes dlbar { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) { .dr .db i { transition: none; } .dr .db.spin i { animation: none; } }
+  .dr:not(.active) .db { display: none; }
+  #dlpanel .dr button { width: auto; height: 24px; padding: 0 8px; border-radius: 6px; font: inherit; font-size: var(--font-size); color: var(--menu-fg, var(--fg)); opacity: var(--menu-op, .78); }
+  #dlpanel .dr button:hover { opacity: 1; background: var(--hover, rgb(127 127 127 / .12)); }
+  #dlpanel .dempty { padding: 8px 10px; color: var(--muted); }
+  #dlpanel button.mi { position: relative; height: 30px; opacity: var(--menu-op, .78); color: var(--menu-fg, var(--fg)); font: inherit; text-align: left; }
+  #dlpanel button.mi:hover { opacity: 1; }
   #menu button {
     position: relative; width: auto; height: 30px; opacity: var(--menu-op, .78); color: var(--menu-fg, var(--fg)); font: inherit; text-align: left;
   }
@@ -228,11 +255,12 @@
   <div id="field"><div id="ghost"><span id="typed"></span><span id="rest"></span></div><input id="url" spellcheck="false" autocomplete="off" placeholder="Rechercher ou saisir une adresse"></div>
   <div id="note" title="Cliquer pour fermer"><span></span></div>
   <button id="new" title="Nouvel onglet"><svg width="12" height="12"><path d="M6 1.5v9M1.5 6h9"/></svg></button>
-  <button id="dl" title="Téléchargement en cours (afficher les téléchargements)"><svg width="14" height="14"><path class="arrow" d="M7 2v6.5M4.2 5.8L7 8.6l2.8-2.8"/><path d="M2.5 11.5h9"/></svg></button>
+  <button id="dl" title="Téléchargements"><svg width="14" height="14" viewBox="0 0 16 16"><circle class="track" cx="8" cy="8" r="6.6"/><circle class="ring" cx="8" cy="8" r="6.6" pathLength="100"/><path d="M8 4.6v6M5.6 8.3L8 10.7l2.4-2.4"/></svg></button>
   <button id="gear" title="Réglages"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="2"/><path d="M7 1.2v1.6M7 11.2v1.6M1.2 7h1.6M11.2 7h1.6M2.9 2.9l1.1 1.1M10 10l1.1 1.1M2.9 11.1L4 10M10 4l1.1-1.1"/><circle cx="7" cy="7" r="4.1"/></svg></button>
   <button id="more" title="Menu"><svg width="14" height="14"><circle cx="3" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="11" cy="7" r=".9" fill="currentColor"/></svg></button>
   <div id="list"></div>
   <div id="menu" role="menu"></div>
+  <div id="dlpanel"></div>
   <template id="row"><div class="s"><span class="i"><svg class="i1" width="14" height="14"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2l3.3 3.3"/></svg><svg class="i2" width="14" height="14"><rect x="1.5" y="2.5" width="11" height="9" rx="2"/><path d="M1.5 5.5h11"/></svg></span><span class="a"></span><span class="h"></span></div></template>
   <template id="tpl"><div class="t"><span class="l"></span><span class="d" title="Bloqueur désactivé sur ce site"></span><span class="x" title="Fermer l'onglet"><svg width="8" height="8"><path d="M1 1l6 6M7 1L1 7"/></svg></span></div></template>
 <script>
@@ -267,11 +295,7 @@
     noteTimer = setTimeout(hideNote, error ? 10000 : action ? 6000 : 3000);
   };
   note.addEventListener('click', () => { if (noteAction) send(noteAction); hideNote(); });
-  // downloads(n) : téléchargements en cours lancés depuis cette fenêtre.
-  window.downloads = n => {
-    $('dl').classList.toggle('on', n > 0);
-    $('dl').title = (n > 1 ? n + ' téléchargements en cours' : 'Téléchargement en cours') + ' (afficher les téléchargements)';
-  };
+
 
   let full = ''; // URL complète de l'onglet actif
   const host = u => {
@@ -291,7 +315,7 @@
 
   // Suggestions : calculées côté Rust (q:<texte>), reçues par suggest(). La barre annonce de
   // combien s'agrandir (list:<px>, 0 = fermée) : Rust agrandit la webview d'autant, pas plus.
-  let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0, menuOpen = false;
+  let rows = [], rowsFor = null, sel = 0, shown = false, sentH = 0, menuOpen = false, dlOpen = false;
   const SHADOW = 18; // place pour l'ombre sous l'îlot
   // Hauteur à ajouter à la barre : suggestions et/ou menu ⋯ (0 = rien d'ouvert).
   // Mesuré après rendu (requestAnimationFrame), et à chaque changement de taille du menu ou des
@@ -307,11 +331,17 @@
       const max = parseFloat(getComputedStyle(m).maxHeight) || Infinity;
       bottom = Math.max(bottom, top + Math.min(m.scrollHeight + 2, max) + SHADOW);
     }
+    if (dlOpen) {
+      const m = $('dlpanel'), top = m.getBoundingClientRect().top;
+      const max = parseFloat(getComputedStyle(m).maxHeight) || Infinity;
+      bottom = Math.max(bottom, top + Math.min(m.scrollHeight + 2, max) + SHADOW);
+    }
     const h = Math.ceil(bottom) - BAR;
     if (h !== sentH) { sentH = h; send('list:' + h); }
   };
   const resized = new ResizeObserver(sync);
   resized.observe($('menu'));
+  resized.observe($('dlpanel'));
   resized.observe(list);
   const showList = on => {
     shown = on;
@@ -512,7 +542,7 @@
   });
   $('new').addEventListener('click', newTab);
   $('gear').addEventListener('click', () => send('act:open_settings'));
-  $('dl').addEventListener('click', () => send('act:open_downloads'));
+
   $('back').addEventListener('click', () => send('act:back'));
   $('fwd').addEventListener('click', () => send('act:forward'));
 
@@ -546,6 +576,7 @@
   const act = m => () => { closeMenu(); send(m); };
   const keep = m => () => { send(m); send('menu'); };
   window.menu = (s, keyboard) => {
+    closeDl();
     last = s;
     const k = s.keys, pick = msel;
     if (root.classList.contains('edit')) url.blur();
@@ -609,7 +640,113 @@
       closeMenu(true);
     }
   });
-  window.addEventListener('blur', () => closeMenu());
+  window.addEventListener('blur', () => { closeMenu(); closeDl(); });
+
+  // Téléchargements : downloads({ring, items}) envoyé par Rust. ring : part reçue (0 à 1), -1
+  // si une taille est inconnue, null si rien n'est en cours. items : [id, nom, texte, état,
+  // part reçue ou -1], en cours puis terminés (état active, done, failed, cancelled). Texte brut.
+  const dlBtn = $('dl'), dlPanel = $('dlpanel');
+  let dl = { ring: null, items: [] }, dlUntil = 0, dlTimer = 0;
+  const dlRows = new Map(); // id → ligne, mise à jour sur place (un clic n'est pas perdu)
+  const isMac = navigator.platform.startsWith('Mac');
+  const dlShow = () => {
+    const on = dl.ring !== null || dlOpen || (dl.items.length > 0 && Date.now() < dlUntil);
+    dlBtn.classList.toggle('on', on);
+    dlBtn.classList.toggle('busy', dl.ring !== null && dl.ring >= 0);
+    dlBtn.classList.toggle('spin', dl.ring === -1);
+    if (dl.ring >= 0) dlBtn.style.setProperty('--p', Math.round(dl.ring * 100));
+    const n = dl.items.filter(i => i[3] === 'active').length;
+    dlBtn.title = n ? (n > 1 ? n + ' téléchargements en cours' : 'Téléchargement en cours') + (dl.ring >= 0 ? ' (' + Math.floor(dl.ring * 100) + ' %)' : '') : 'Téléchargements récents';
+  };
+  const dlButton = (text, title, msg) => {
+    const b = el('button', '', text);
+    if (title) b.title = title;
+    b.addEventListener('click', () => send(msg));
+    return b;
+  };
+  const dlRender = () => {
+    if (!dlOpen) return;
+    const seen = new Set();
+    let prev = null;
+    for (const [id, name, text, state, frac] of dl.items) {
+      seen.add(id);
+      let r = dlRows.get(id);
+      if (!r) {
+        r = el('div', 'dr');
+        const n = el('div', 'dn');
+        n.append(el('div', 'df'), el('div', 'dm'));
+        const bar = el('div', 'db');
+        bar.append(el('i'));
+        n.append(bar);
+        r.append(n, el('span', 'da'));
+        dlRows.set(id, r);
+      }
+      r.querySelector('.df').textContent = name;
+      r.querySelector('.df').title = name;
+      r.querySelector('.dm').textContent = text;
+      const bar = r.querySelector('.db');
+      bar.classList.toggle('spin', frac < 0);
+      if (frac >= 0) bar.style.setProperty('--p', (frac * 100).toFixed(1) + '%');
+      // Boutons refaits seulement quand l'état change.
+      if (r.dataset.state !== state) {
+        r.dataset.state = state;
+        r.className = 'dr ' + state;
+        const a = r.querySelector('.da');
+        a.textContent = '';
+        if (state === 'active') a.append(dlButton('Annuler', 'Annuler le téléchargement', 'dl-cancel:' + id));
+        if (state === 'done') a.append(dlButton('Ouvrir', '', 'dl-open:' + id),
+          dlButton(isMac ? 'Finder' : 'Dossier', isMac ? 'Afficher dans le Finder' : 'Afficher dans le dossier', 'dl-reveal:' + id));
+      }
+      // Ordre : en cours puis terminés, du plus récent au plus ancien.
+      const want = prev ? prev.nextSibling : dlPanel.firstChild;
+      if (want !== r) dlPanel.insertBefore(r, want);
+      prev = r;
+    }
+    for (const [id, r] of dlRows) if (!seen.has(id)) { r.remove(); dlRows.delete(id); }
+    let empty = dlPanel.querySelector('.dempty');
+    if (!dl.items.length && !empty) dlPanel.prepend(empty = el('div', 'dempty', 'Aucun téléchargement pendant cette session.'));
+    if (dl.items.length && empty) empty.remove();
+  };
+  window.downloads = s => {
+    const was = dl.ring !== null;
+    dl = s;
+    // Dernier téléchargement fini : bouton gardé une minute (récents à portée de clic).
+    if (s.ring === null && was) dlUntil = Date.now() + 60000;
+    clearTimeout(dlTimer);
+    if (s.ring === null && dlUntil > Date.now()) dlTimer = setTimeout(dlShow, dlUntil - Date.now() + 50);
+    dlShow();
+    dlRender();
+  };
+  const openDl = () => {
+    closeMenu();
+    if (root.classList.contains('edit')) url.blur();
+    dlOpen = true;
+    // Sous le bouton, aligné sur son bord droit, comme le menu ⋯.
+    const b = dlBtn.getBoundingClientRect();
+    dlPanel.style.setProperty('--mr', (b.width ? Math.max(8, innerWidth - b.right) : 8) + 'px');
+    dlPanel.textContent = '';
+    dlRows.clear();
+    const all = el('button', 'mi');
+    all.append(el('span', 'ml', 'Tous les téléchargements'), el('span', 'mk', last?.keys?.open_downloads ?? ''));
+    all.addEventListener('click', () => { closeDl(); send('act:open_downloads'); });
+    dlPanel.append(el('hr'), all);
+    root.classList.add('dlopen');
+    dlBtn.classList.add('open');
+    dlRender();
+    dlShow();
+    sync();
+  };
+  function closeDl() {
+    if (!dlOpen) return;
+    dlOpen = false;
+    root.classList.remove('dlopen');
+    dlBtn.classList.remove('open');
+    dlShow();
+    sync();
+  }
+  dlBtn.addEventListener('click', () => dlOpen ? closeDl() : openDl());
+  dlPanel.addEventListener('mousedown', e => e.preventDefault()); // pas de focus volé
+  document.addEventListener('keydown', e => { if (dlOpen && e.key === 'Escape') { e.preventDefault(); closeDl(); send('page'); } });
 
   // Zone vide de la barre (sa hauteur, hors éléments interactifs).
   const empty = e => e.clientY < BAR && !e.target.closest('input, button, .t, #field, #list, #note, #menu');
@@ -623,11 +760,15 @@
     else if (dbl === 'new-tab') newTab();
     else send('drag');
   });
-  // Sous la barre, hors des suggestions et du menu (marges de l'îlot) : un clic ferme la saisie
-  // et le menu. Dans la barre, tout clic hors du menu et de son bouton le ferme aussi.
+  // Sous la barre, hors des suggestions et des îlots (leurs marges) : un clic ferme la saisie,
+  // le menu et l'îlot des téléchargements. Dans la barre, tout clic hors d'un îlot et de son
+  // bouton le ferme aussi.
   document.addEventListener('mousedown', e => {
-    if (e.clientY >= BAR && !e.target.closest('#list, #menu')) { e.preventDefault(); url.blur(); closeMenu(); }
-    else if (menuOpen && !e.target.closest('#menu, #more')) closeMenu();
+    if (e.clientY >= BAR && !e.target.closest('#list, #menu, #dlpanel')) { e.preventDefault(); url.blur(); closeMenu(); closeDl(); }
+    else {
+      if (menuOpen && !e.target.closest('#menu, #more')) closeMenu();
+      if (dlOpen && !e.target.closest('#dlpanel, #dl')) closeDl();
+    }
   });
   // Clic molette dans le vide de la barre : nouvel onglet (comme ⌘T). Sur un onglet, il le
   // ferme (handler des onglets). mousedown bloqué : pas de défilement automatique.

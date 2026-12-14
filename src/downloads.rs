@@ -289,6 +289,8 @@ pub enum Command {
     Reveal(String),
     Remove(String),
     ClearAll,
+    /// Annule un téléchargement en cours (identifiant).
+    Cancel(u64),
 }
 
 /// Seule la page plume://downloads peut lire la liste ou ouvrir un fichier par ce canal.
@@ -306,8 +308,52 @@ pub fn parse(body: &str) -> Option<Command> {
         "reveal" => Command::Reveal(path()?),
         "remove" => Command::Remove(path()?),
         "clear-all" if arg.is_empty() => Command::ClearAll,
+        "cancel" => Command::Cancel(arg.parse().ok()?),
         _ => return None,
     })
+}
+
+/// Taille lisible : « 820 octets », « 12,4 Mo », « 80 Mo » (unités de 1000, comme le Finder).
+pub fn size_text(n: u64) -> String {
+    let units = ["octets", "Ko", "Mo", "Go", "To"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1000.0 && i < units.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if i == 0 {
+        return format!("{n} octets");
+    }
+    // Une décimale sous 100 (« 12,4 Mo »), sans « ,0 ».
+    let text = if v < 100.0 { format!("{:.1}", (v * 10.0).round() / 10.0) } else { format!("{:.0}", v) };
+    format!("{} {}", text.trim_end_matches(".0").replace('.', ","), units[i])
+}
+
+/// Temps restant : « 45 s », « 3 min », « 1 h 05 ».
+pub fn eta_text(secs: f64) -> String {
+    let s = secs.ceil().max(1.0) as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s.div_ceil(60)),
+        _ => format!("{} h {:02}", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// Ligne d'un téléchargement en cours : « 12,4 Mo sur 80 Mo · 1,2 Mo/s · 1 min restante ».
+pub fn progress_text(received: u64, total: Option<u64>, speed: f64, remaining: Option<f64>) -> String {
+    let mut parts = vec![match total {
+        Some(t) => format!("{} sur {}", size_text(received), size_text(t)),
+        None => size_text(received),
+    }];
+    if speed >= 1.0 {
+        parts.push(format!("{}/s", size_text(speed as u64)));
+    }
+    if let Some(r) = remaining {
+        let eta = eta_text(r);
+        let left = if eta == "1 s" || eta == "1 min" { "restante" } else { "restantes" };
+        parts.push(format!("{eta} {left}"));
+    }
+    parts.join(" · ")
 }
 
 /// Appel `load({items:[[chemin,nom,taille,fin,site,existe]…],private})` pour la page.
@@ -325,6 +371,25 @@ pub fn state_js(items: &[Download], private: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_texts() {
+        assert_eq!(size_text(820), "820 octets");
+        assert_eq!(size_text(12_400_000), "12,4 Mo");
+        assert_eq!(size_text(2_000_000), "2 Mo");
+        assert_eq!(size_text(80_000_000), "80 Mo");
+        assert_eq!(size_text(9_960_000), "10 Mo"); // 9,96 arrondi : pas « 10,0 »
+        assert_eq!(size_text(250_400_000), "250 Mo");
+        assert_eq!(size_text(1_500_000_000), "1,5 Go");
+        assert_eq!(eta_text(44.2), "45 s");
+        assert_eq!(eta_text(150.0), "3 min");
+        assert_eq!(eta_text(3900.0), "1 h 05");
+        assert_eq!(progress_text(12_400_000, Some(80_000_000), 1_200_000.0, Some(63.0)), "12,4 Mo sur 80 Mo · 1,2 Mo/s · 2 min restantes");
+        assert_eq!(progress_text(1_000, Some(2_000), 1_000.0, Some(60.0)), "1 Ko sur 2 Ko · 1 Ko/s · 1 min restante");
+        assert_eq!(progress_text(500, None, 0.0, None), "500 octets");
+        assert_eq!(parse("cancel:7").map(|c| matches!(c, Command::Cancel(7))), Some(true));
+        assert!(parse("cancel:").is_none());
+    }
 
     #[test]
     fn file_names() {

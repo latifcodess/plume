@@ -389,8 +389,11 @@ demande où le mettre (macOS et Windows ; refuser annule le téléchargement).
   réservé par Windows. Un fichier existant n'est jamais écrasé : « rapport (1).pdf ».
 - macOS : le fichier porte l'attribut de quarantaine (`com.apple.quarantine`), comme dans Safari ;
   Plume l'ajoute s'il manque. Gatekeeper le vérifie donc à l'ouverture.
-- Pendant le téléchargement, une petite flèche s'anime à droite de la barre (près de ⋯) ; un clic
-  ouvre la liste. Sans pourcentage : le moteur ne donne pas la progression à Plume.
+- Pendant le téléchargement, un petit anneau se remplit à droite de la barre (près de ⋯) ; il
+  tourne simplement si le serveur n'annonce pas la taille. Un clic ouvre un îlot (comme le menu
+  ⋯) : les téléchargements en cours (« 12,4 Mo sur 80 Mo », vitesse, temps restant, Annuler) et
+  ceux terminés pendant la session (Ouvrir, Afficher dans le Finder). Le bouton reste une minute
+  après le dernier téléchargement.
 - À la fin, le message discret de la barre : « Téléchargé : nom.pdf », cliquable pour afficher le
   fichier dans le Finder (l'Explorateur sous Windows) ; en cas d'échec, « Échec du
   téléchargement : nom ».
@@ -400,7 +403,8 @@ demande où le mettre (macOS et Windows ; refuser annule le téléchargement).
 
 `plume://downloads` (⌥⌘L, Ctrl+J ailleurs, action `open_downloads`, ou « Téléchargements » dans
 le menu ⋯ et le menu Navigation) : les téléchargements terminés, du plus récent au plus ancien,
-avec leur nom, leur taille, leur date et le site d'origine, et une recherche. Au survol : Ouvrir,
+avec leur nom, leur taille, leur date et le site d'origine, et une recherche. Les téléchargements
+en cours y apparaissent aussi, en haut, mis à jour en direct, avec « Annuler ». Au survol : Ouvrir,
 Afficher dans le Finder (le dossier), Retirer de la liste ; « Tout effacer » vide la liste (les
 fichiers restent sur le disque). Un fichier déplacé ou supprimé depuis apparaît barré. Même
 protection que `plume://history` : seule cette page peut lire la liste, et seuls les fichiers de
@@ -409,8 +413,11 @@ la liste peuvent être ouverts.
 La liste est un fichier texte, `downloads.txt`, à côté de `history.txt` (1 000 téléchargements au
 plus).
 
-Limites : le moteur (wry) signale seulement le début et la fin d'un téléchargement. Pas de
-progression, pas de taille annoncée à l'avance, et pas d'annulation d'un téléchargement en cours.
+Progression : wry ne signale que le début et la fin d'un téléchargement. Plume lit donc la
+progression directement auprès du moteur : `WKDownload` et son `NSProgress` sur macOS,
+`DownloadOperation` de WebView2 sous Windows (octets reçus, taille, annulation). Ailleurs, ou si
+ce n'est pas possible, il suit la taille du fichier sur le disque (sans taille totale ni
+annulation).
 
 ## Historique et suggestions
 

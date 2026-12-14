@@ -88,8 +88,9 @@ enum Msg {
     OpenDownloads,
     /// Message de la page des téléchargements, dont l'origine a déjà été vérifiée.
     DownloadsPage(downloads::Command),
-    /// Clic sur « Téléchargé : … » : affiche le fichier dans le Finder (l'Explorateur).
-    RevealDownload,
+    /// Fichier téléchargé pendant cette session : ouvrir (false) ou afficher dans le dossier
+    /// (true). Îlot de la barre et clic sur « Téléchargé : … ».
+    RecentDownload(u64, bool),
     /// Message de la page de réglages, dont l'origine a déjà été vérifiée.
     Settings(settings::Setting),
     /// Action du menu ou d'un raccourci (keybind).
@@ -167,6 +168,41 @@ struct App {
     active_downloads: Vec<ActiveDownload>,
     /// Identifiant du prochain téléchargement (barre, page).
     next_download: u64,
+    /// Téléchargements terminés pendant cette session, du plus récent au plus ancien (îlot de la
+    /// barre ; en mémoire seulement, fenêtres privées comprises).
+    recent: Vec<Recent>,
+}
+
+/// Téléchargements gardés pour l'îlot, et montrés par fenêtre.
+const RECENT_MAX: usize = 30;
+const RECENT_SHOWN: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum RecentState {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// Téléchargement terminé pendant cette session.
+struct Recent {
+    id: u64,
+    win: Option<WindowId>,
+    name: String,
+    path: Option<PathBuf>,
+    state: RecentState,
+}
+
+impl Recent {
+    /// Ligne de l'îlot : [id, nom, texte, état, part reçue].
+    fn row_js(&self) -> String {
+        let (state, text) = match self.state {
+            RecentState::Done => ("done", self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map_or_else(|| "Terminé".to_owned(), |m| downloads::size_text(m.len()))),
+            RecentState::Failed => ("failed", "Échec du téléchargement".to_owned()),
+            RecentState::Cancelled => ("cancelled", "Annulé".to_owned()),
+        };
+        format!("[{},{},{},{},1]", self.id, js_str(&self.name), js_str(&text), js_str(state))
+    }
 }
 
 /// Téléchargement en cours : de quoi le retrouver à la fin (wry ne donne que l'URL et le fichier).
@@ -202,6 +238,24 @@ impl ActiveDownload {
         }
         self.received = sample.received;
         self.total = sample.total.or(self.total);
+    }
+
+    /// Temps restant en secondes, si le total et le débit sont connus.
+    fn remaining(&self) -> Option<f64> {
+        let left = self.total?.saturating_sub(self.received) as f64;
+        (self.speed > 1.0).then(|| left / self.speed)
+    }
+
+    /// Ligne de l'îlot et de la page : [id, nom, « 12,4 Mo sur 80 Mo · 1,2 Mo/s · … », "active",
+    /// part reçue ou -1].
+    fn row_js(&self) -> String {
+        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = downloads::progress_text(self.received, self.total, self.speed, self.remaining());
+        let frac = match self.total {
+            Some(t) if t > 0 => format!("{:.3}", (self.received as f64 / t as f64).min(1.0)),
+            _ => "-1".to_owned(),
+        };
+        format!("[{},{},{},\"active\",{frac}]", self.id, js_str(&name), js_str(&text))
     }
 }
 
@@ -292,7 +346,8 @@ impl App {
         }
     }
 
-    /// Fin d'un téléchargement : quarantaine (macOS), liste (sauf fenêtre privée).
+    /// Fin d'un téléchargement : quarantaine (macOS), liste (sauf fenêtre privée), message et
+    /// îlot de la barre.
     fn download_done(&mut self, url: &str, path: Option<PathBuf>, ok: bool) {
         // Retrouvé par son fichier, sinon (échec sans fichier) par son URL.
         let i = self
@@ -306,17 +361,25 @@ impl App {
             self.shared.downloads.pending.borrow_mut().retain(|(_, q)| q != p);
             progress::forget(p);
         }
-        self.sync_download_indicators();
-        // Message dans la fenêtre qui l'a lancé (sinon celle au premier plan).
-        let t = active.as_ref().and_then(|d| self.wins.iter().position(|w| Some(w.id()) == d.win)).or_else(|| self.target(None));
+        let name = path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| downloads::sanitize(url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("")));
         let cancelled = active.as_ref().is_some_and(|d| d.cancelled);
-        let (Some(path), true, false) = (path.clone(), ok, cancelled) else {
-            let name = path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| downloads::sanitize(url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("")));
-            if cancelled {
+        let state = match (ok, cancelled) {
+            (_, true) => RecentState::Cancelled,
+            (true, false) if path.is_some() => RecentState::Done,
+            _ => RecentState::Failed,
+        };
+        // Message dans la fenêtre qui l'a lancé (sinon celle au premier plan).
+        let win = active.as_ref().and_then(|d| d.win);
+        let t = win.and_then(|id| self.wins.iter().position(|w| w.id() == id)).or_else(|| self.target(None));
+        let id = active.as_ref().map_or_else(|| { self.next_download += 1; self.next_download }, |d| d.id);
+        self.recent.insert(0, Recent { id, win, name: name.clone(), path: path.clone(), state });
+        self.recent.truncate(RECENT_MAX);
+        match state {
+            RecentState::Cancelled => {
                 // Fichier partiel : nom réservé par Plume pour ce téléchargement, retiré.
                 if let Some(p) = path.filter(|p| p.is_file()) {
                     let _ = std::fs::remove_file(p);
@@ -324,34 +387,35 @@ impl App {
                 if let Some(t) = t {
                     self.wins[t].notice(&format!("Téléchargement annulé : {name}"), false);
                 }
-                return;
             }
-            eprintln!("plume: échec du téléchargement de {url}");
-            if let Some(t) = t {
-                self.wins[t].notice(&format!("Échec du téléchargement : {name}"), true);
+            RecentState::Failed => {
+                eprintln!("plume: échec du téléchargement de {url}");
+                if let Some(t) = t {
+                    self.wins[t].notice(&format!("Échec du téléchargement : {name}"), true);
+                }
             }
-            return;
-        };
-        if let Some(t) = t {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let w = &mut self.wins[t];
-            w.last_download = Some(path.clone());
-            w.notice_action(&format!("Téléchargé : {name}"), "dl-reveal");
+            RecentState::Done => {
+                let path = path.expect("Done a un fichier");
+                if let Some(t) = t {
+                    self.wins[t].notice_action(&format!("Téléchargé : {name}"), &format!("dl-reveal:{id}"));
+                }
+                #[cfg(target_os = "macos")]
+                if let Err(e) = downloads::ensure_quarantine(&path) {
+                    eprintln!("plume: attribut de quarantaine impossible sur {} : {e}", path.display());
+                }
+                // Fenêtre privée : fichier gardé, rien dans la liste.
+                if !active.as_ref().is_some_and(|d| d.private) {
+                    self.downloads.add(downloads::Download {
+                        time: history::now(),
+                        size: std::fs::metadata(&path).map_or(0, |m| m.len()),
+                        origin: active.map(|d| d.origin).unwrap_or_default(),
+                        url: downloads::stored_url(url),
+                        path: path.to_string_lossy().into_owned(),
+                    });
+                }
+            }
         }
-        #[cfg(target_os = "macos")]
-        if let Err(e) = downloads::ensure_quarantine(&path) {
-            eprintln!("plume: attribut de quarantaine impossible sur {} : {e}", path.display());
-        }
-        if active.as_ref().is_some_and(|d| d.private) {
-            return; // fenêtre privée : fichier gardé, rien dans la liste
-        }
-        self.downloads.add(downloads::Download {
-            time: history::now(),
-            size: std::fs::metadata(&path).map_or(0, |m| m.len()),
-            origin: active.map(|d| d.origin).unwrap_or_default(),
-            url: downloads::stored_url(url),
-            path: path.to_string_lossy().into_owned(),
-        });
+        self.sync_downloads();
         self.send_downloads();
     }
 
@@ -377,11 +441,46 @@ impl App {
         }
     }
 
-    /// Indicateur de la barre : téléchargements en cours lancés depuis chaque fenêtre.
-    fn sync_download_indicators(&self) {
+    /// Clic dans l'îlot ou sur « Téléchargé : … » : ouvre ou affiche un fichier de cette session.
+    fn recent_download(&self, id: u64, reveal: bool) {
+        let Some(path) = self.recent.iter().find(|r| r.id == id && r.state == RecentState::Done).and_then(|r| r.path.as_ref()) else {
+            return;
+        };
+        if reveal { prefs::reveal_path(path) } else { prefs::open_path(path) }
+    }
+
+    /// Indicateur et îlot de chaque barre (téléchargements lancés depuis sa fenêtre), puis
+    /// progression dans les pages plume://downloads.
+    fn sync_downloads(&self) {
         for w in &self.wins {
-            let n = self.active_downloads.iter().filter(|d| d.win == Some(w.id())).count();
-            let _ = w.bar.evaluate_script(&format!("downloads({n})"));
+            let mine = |win: Option<WindowId>| win == Some(w.id());
+            let active: Vec<&ActiveDownload> = self.active_downloads.iter().filter(|d| mine(d.win)).collect();
+            // Anneau : part reçue si toutes les tailles sont connues, -1 sinon (animation), null
+            // si rien n'est en cours.
+            let ring = if active.is_empty() {
+                "null".to_owned()
+            } else if let Some(total) = active.iter().map(|d| d.total).sum::<Option<u64>>().filter(|t| *t > 0) {
+                format!("{:.3}", active.iter().map(|d| d.received).sum::<u64>() as f64 / total as f64)
+            } else {
+                "-1".to_owned()
+            };
+            let mut rows: Vec<String> = active.iter().map(|d| d.row_js()).collect();
+            rows.extend(self.recent.iter().filter(|r| mine(r.win)).take(RECENT_SHOWN).map(Recent::row_js));
+            let _ = w.bar.evaluate_script(&format!("downloads({{ring:{ring},items:[{}]}})", rows.join(",")));
+        }
+        self.send_active();
+    }
+
+    /// Téléchargements en cours dans les pages plume://downloads : ceux d'une fenêtre privée
+    /// ne sont montrés que dans cette fenêtre.
+    pub(crate) fn send_active(&self) {
+        for w in &self.wins {
+            let rows: Vec<String> =
+                self.active_downloads.iter().filter(|d| !d.private || d.win == Some(w.id())).map(ActiveDownload::row_js).collect();
+            let js = format!("active([{}])", rows.join(","));
+            for view in w.tabs.iter().filter(|t| local_page(&t.url) == Some("downloads")).filter_map(|t| t.view.as_ref()) {
+                let _ = view.evaluate_script(&js);
+            }
         }
     }
 
@@ -607,12 +706,7 @@ impl App {
             Msg::HistoryPage(cmd) => return self.history_page(t, cmd),
             Msg::OpenDownloads => self.open_page(t, "downloads", DOWNLOADS),
             Msg::DownloadsPage(cmd) => return self.downloads_page(t, cmd),
-            Msg::RevealDownload => {
-                if let Some(path) = &self.wins[t].last_download {
-                    prefs::reveal_path(path);
-                }
-                return;
-            }
+            Msg::RecentDownload(id, reveal) => return self.recent_download(id, reveal),
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {
@@ -677,7 +771,7 @@ impl App {
                     cancelled: false,
                 });
                 self.poll_downloads(Instant::now());
-                self.sync_download_indicators();
+                self.sync_downloads();
                 return;
             }
             Msg::DownloadDone(url, path, ok) => {
@@ -772,6 +866,7 @@ fn main() -> wry::Result<()> {
         downloads: downloads::Downloads::load(data_dir().map(|d| d.join("downloads.txt"))),
         active_downloads: Vec::new(),
         next_download: 0,
+        recent: Vec::new(),
         bookmarks: Bookmarks::load(config_dir.as_ref().map(|d| d.join("bookmarks.txt"))),
         menus,
         next_check: Instant::now() + UNLOAD_CHECK,

@@ -53,6 +53,7 @@ impl App {
                 let _ = view.evaluate_script(&js);
             }
         }
+        self.send_active();
     }
 
     /// Message de plume://downloads. Seuls les fichiers de la liste peuvent être ouverts ou
@@ -60,6 +61,7 @@ impl App {
     pub(crate) fn downloads_page(&mut self, t: usize, cmd: downloads::Command) {
         match cmd {
             downloads::Command::Get => {}
+            downloads::Command::Cancel(id) => return self.cancel_download(id),
             downloads::Command::Open(p) if self.downloads.contains(&p) => prefs::open_path(Path::new(&p)),
             downloads::Command::Reveal(p) if self.downloads.contains(&p) => prefs::reveal_path(Path::new(&p)),
             downloads::Command::Open(_) | downloads::Command::Reveal(_) => {}
