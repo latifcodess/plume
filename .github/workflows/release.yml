@@ -2,8 +2,11 @@
 # - licenses : THIRD_PARTY_LICENSES avec cargo-about (installé ici seulement, pas une dépendance) ;
 # - macos : scripts/package-macos → Plume-<version>-macos.dmg (universel, signé ad hoc) ;
 # - windows : scripts/package-windows.ps1 → Plume-<version>-windows-x64.zip ;
-# - release : release GitHub en brouillon (à publier à la main) avec les deux fichiers et
-#   l'entrée du CHANGELOG.
+# - sign : manifeste des mises à jour (plume-update.txt : version, fichiers, notes) et signature
+#   minisign (ed25519) du manifeste, du .dmg et du .zip, avec la clé du secret
+#   PLUME_SIGNING_KEY (scripts/sign-update.mjs). Plume refuse toute mise à jour mal signée ;
+# - release : release GitHub en brouillon (à publier à la main) avec ces fichiers, leurs
+#   signatures et l'entrée du CHANGELOG.
 # Lancé à la main (workflow_dispatch), il construit tout mais ne publie rien : les fichiers
 # restent dans les artefacts du run. Les icônes sont versionnées : pas de make-icons ici.
 name: Release
@@ -79,8 +82,54 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
-  release:
+  sign:
     needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Manifeste des mises à jour (plume-update.txt)
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # Notes : l'entrée de cette version, à défaut (lancement à la main) « Non publié ».
+          notes() {
+            awk -v v="$1" '
+              $0 ~ "^## \\[" v "\\]" { on = 1; next }
+              on && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+              on { print }
+            ' CHANGELOG.md
+          }
+          body=$(notes "$version"); [ -n "$body" ] || body=$(notes "Non publié")
+          test -f "dist/Plume-$version-macos.dmg" && test -f "dist/Plume-$version-windows-x64.zip"
+          {
+            echo "plume-update 1"
+            echo "version $version"
+            echo "macos Plume-$version-macos.dmg"
+            echo "windows Plume-$version-windows-x64.zip"
+            echo
+            printf '%s\n' "$body"
+          } > dist/plume-update.txt
+          cat dist/plume-update.txt
+          echo "version=$version" >> "$GITHUB_ENV"
+      - name: Signatures minisign
+        env:
+          PLUME_SIGNING_KEY: ${{ secrets.PLUME_SIGNING_KEY }}
+        run: |
+          node scripts/sign-update.mjs "$version" dist/plume-update.txt \
+            "dist/Plume-$version-macos.dmg" "dist/Plume-$version-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed
+          path: |
+            dist/plume-update.txt
+            dist/*.minisig
+          if-no-files-found: error
+
+  release:
+    needs: [sign]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
