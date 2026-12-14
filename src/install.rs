@@ -36,6 +36,8 @@ fn fail(message: impl Into<String>) -> Error {
 #[derive(Debug)]
 pub struct Installed {
     pub target: PathBuf,
+    /// Ancienne version mise de côté (macOS), supprimée par le script de relance.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub old: Option<PathBuf>,
 }
 
@@ -45,7 +47,6 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}{}-{nanos}", std::process::id())
 }
 
-#[allow(unused_imports)] // branché avec l'interface des mises à jour
 pub use platform::{cleanup, install, relaunch};
 
 #[cfg(target_os = "macos")]

@@ -38,6 +38,8 @@ pub(crate) fn action_label(a: Action) -> String {
         Action::OpenDownloads => "Téléchargements",
         #[cfg(target_os = "macos")]
         Action::AutofillPasswords => "Remplir un mot de passe…",
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        Action::CheckUpdates => "Rechercher des mises à jour…",
     }
     .into()
 }
@@ -77,6 +79,8 @@ impl Menus {
             ],
         )
         .expect("menu Fichier");
+        #[cfg(target_os = "windows")]
+        let _ = file.append_items(&[&sep(), &item(Action::CheckUpdates)]);
         #[cfg(not(target_os = "macos"))]
         file.append_items(&[
             &sep(),
@@ -131,6 +135,7 @@ impl Menus {
                 true,
                 &[
                     &PredefinedMenuItem::about(Some("À propos de Plume"), Some(about)),
+                    &item(Action::CheckUpdates),
                     &sep(),
                     &item(Action::OpenSettings),
                     &item(Action::ReloadConfig),

@@ -9,9 +9,7 @@ mod downloads;
 mod guard;
 mod history;
 mod history_page;
-#[allow(dead_code)] // branché avec l'interface des mises à jour
 mod http;
-#[allow(dead_code)] // branché avec l'interface des mises à jour
 mod install;
 mod library;
 mod menu;
@@ -20,8 +18,8 @@ mod progress;
 mod private;
 mod settings;
 mod style;
-#[allow(dead_code)] // branché avec l'interface des mises à jour
 mod update;
+mod updater;
 mod watch;
 mod window;
 
@@ -119,6 +117,12 @@ enum Msg {
     DownloadDone(String, Option<PathBuf>, bool),
     /// Annule le téléchargement en cours (identifiant de `ActiveDownload`).
     CancelDownload(u64),
+    /// Résultat d'une recherche, d'un téléchargement ou d'une installation de mise à jour.
+    Update(updater::Event),
+    /// Message de la page plume://update, dont l'origine a déjà été vérifiée.
+    UpdatePage(updater::Command),
+    /// Clic sur « Plume x.y.z est disponible » : ouvre plume://update.
+    OpenUpdate,
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -132,7 +136,7 @@ pub(crate) fn local_page(url: &str) -> Option<&'static str> {
         .strip_prefix("plume://")
         .or_else(|| url.strip_prefix("http://plume."))
         .or_else(|| url.strip_prefix("https://plume."))?;
-    ["newtab", "settings", "history", "downloads"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
+    ["newtab", "settings", "history", "downloads", "update"].into_iter().find(|p| rest.trim_end_matches('/') == *p)
 }
 
 pub(crate) fn is_newtab(url: &str) -> bool {
@@ -176,6 +180,11 @@ struct App {
     active_downloads: Vec<ActiveDownload>,
     /// Identifiant du prochain téléchargement (barre, page).
     next_download: u64,
+    /// Mise à jour : état, et prochaine recherche automatique (None : aucune).
+    update: updater::State,
+    update_at: Option<Instant>,
+    /// Message de bienvenue après une mise à jour (« Plume x.y.z est installée »).
+    welcome: Option<String>,
     /// Téléchargements terminés pendant cette session, du plus récent au plus ancien (îlot de la
     /// barre ; en mémoire seulement, fenêtres privées comprises).
     recent: Vec<Recent>,
@@ -562,6 +571,8 @@ impl App {
             Action::OpenSettings => self.handle(win, Msg::OpenSettings),
             Action::OpenHistory => self.handle(win, Msg::OpenHistory),
             Action::OpenDownloads => self.handle(win, Msg::OpenDownloads),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Action::CheckUpdates => self.open_update(t, true),
             #[cfg(target_os = "macos")]
             Action::AutofillPasswords => {
                 // La commande va au premier répondeur : le webview de la page, et son champ actif.
@@ -647,6 +658,8 @@ impl App {
                 let _ = w.bar.evaluate_script(&marks);
                 if let Some(text) = self.pending_notice.take() {
                     w.notice(&text, true);
+                } else if let Some(text) = self.welcome.take() {
+                    w.notice(&text, false);
                 }
             }
             Msg::Drag => {
@@ -754,6 +767,8 @@ impl App {
             Msg::OpenDownloads => self.open_page(t, "downloads", DOWNLOADS),
             Msg::DownloadsPage(cmd) => return self.downloads_page(t, cmd),
             Msg::RecentDownload(id, reveal) => return self.recent_download(id, reveal),
+            Msg::UpdatePage(cmd) => return self.update_page(cmd),
+            Msg::OpenUpdate => return self.open_update(t, false),
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {
@@ -829,6 +844,7 @@ impl App {
                 self.cancel_download(id);
                 return;
             }
+            Msg::Update(e) => return self.update_event(e),
             Msg::Title(id, title) => {
                 if let Some((w, i)) = self.find_tab(id) {
                     let private = self.wins[w].private.is_some();
@@ -860,6 +876,9 @@ fn main() -> wry::Result<()> {
         print!("{}", config::default_config_text());
         return Ok(());
     }
+    // Reste d'une mise à jour : ancienne version, copies de travail (Windows : attend aussi la
+    // fermeture de l'ancien plume.exe).
+    install::cleanup();
     let config_dir = config_dir();
     let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
     let (text, config_mtime) = read_config(config_path.as_deref());
@@ -920,6 +939,11 @@ fn main() -> wry::Result<()> {
         flush_at: None,
         download_tick: None,
         pending_notice: warnings_notice(&warnings),
+        update: updater::State::Idle,
+        update_at: updater::first_check(cfg.auto_update),
+        welcome: std::env::args()
+            .any(|a| a == install::UPDATED)
+            .then(|| format!("Plume {} est installée", env!("CARGO_PKG_VERSION"))),
         want_windows: Vec::new(),
         watched: watched_files(&cfg),
         zooms: SiteZoom::load(),
@@ -949,7 +973,9 @@ fn main() -> wry::Result<()> {
             }
         }
         app.download_tick(now);
-        let deadline = [app.unload().map(|_| app.next_check), app.flush_at, app.download_tick].into_iter().flatten().min();
+        app.update_tick(now);
+        let deadline =
+            [app.unload().map(|_| app.next_check), app.flush_at, app.download_tick, app.update_at].into_iter().flatten().min();
         *control_flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).

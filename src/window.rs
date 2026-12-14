@@ -151,6 +151,7 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 Some("settings") => (200, local_html(include_str!("settings.html"))),
                 Some("history") => (200, local_html(include_str!("history.html"))),
                 Some("downloads") => (200, local_html(include_str!("downloads.html"))),
+                Some("update") => (200, local_html(include_str!("update.html"))),
                 _ => (404, String::new()),
             };
             Response::builder()
@@ -224,6 +225,8 @@ pub(crate) fn open_tab(window: &Window, app: &Shared, id: u32, url: &str, privat
                 history_page::parse(req.body()).map(Msg::HistoryPage)
             } else if downloads::trusted_origin(&origin) {
                 downloads::parse(req.body()).map(Msg::DownloadsPage)
+            } else if crate::updater::trusted_origin(&origin) {
+                crate::updater::parse(req.body()).map(Msg::UpdatePage)
             } else {
                 None
             };

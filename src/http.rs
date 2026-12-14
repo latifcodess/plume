@@ -19,6 +19,8 @@ pub enum Error {
     NotFound,
     Status(u16),
     TooLarge,
+    /// Système sans client HTTP natif branché (Linux).
+    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
     Unsupported,
 }
 

@@ -237,6 +237,12 @@ search-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}
 | `download-dir` | Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système. | vide |
 | `download-ask` | Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows). | `false` |
 
+### Mises à jour
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `auto-update` | Recherche au lancement, une fois par 24 h (macOS et Windows) : notify (message discret), download (téléchargée en arrière-plan, installée seulement sur votre demande) ou off. | `notify` |
+
 ### Confidentialité
 
 | Clé | Description | Défaut |

@@ -614,6 +614,8 @@
       item('Ouvrir le fichier de configuration', '', act('set:open-config')),
       item('Recharger la configuration', k.reload_config, act('act:reload_config')),
       el('hr'),
+      // Mises à jour : macOS et Windows seulement (clé absente ailleurs).
+      ...('check_updates' in k ? [item('Rechercher des mises à jour…', k.check_updates, act('act:check_updates'))] : []),
       item('À propos de Plume', '', act('about')));
     // Sous le bouton ⋯, aligné sur son bord droit (à défaut, à 8 px du bord de la fenêtre).
     const more = $('more').getBoundingClientRect();

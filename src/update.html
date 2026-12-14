@@ -1,0 +1,107 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mise à jour</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    /* Mêmes couleurs que bar.html et les autres pages internes */
+    --bg: rgb(240 240 242); --fg: #1d1d1f; --muted: rgb(0 0 0 / .5);
+    --hover: rgb(0 0 0 / .04); --on: rgb(0 0 0 / .07); --line: rgb(0 0 0 / .08);
+    --field: #fff; --accent: color-mix(in srgb, var(--fg) 72%, transparent); --danger: #d70015;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgb(30 30 32); --fg: #ececee; --muted: rgb(255 255 255 / .5);
+      --hover: rgb(255 255 255 / .05); --on: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .08);
+      --field: rgb(255 255 255 / .1); --danger: #ff6961;
+    }
+  }
+  * { margin: 0; box-sizing: border-box; }
+  body {
+    background: var(--page-bg, var(--bg)); color: var(--page-fg, var(--fg)); padding: 48px 24px;
+    font: 13px/1.4 var(--font, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  #status { margin: 16px 0; min-height: 20px; }
+  #status.err { color: var(--danger); }
+  button {
+    font: inherit; color: var(--fg); background: var(--field); border: 0; border-radius: 7px;
+    box-shadow: 0 0 0 1px var(--line); height: 28px; padding: 0 12px; outline: none;
+  }
+  button:hover { background: var(--on); }
+  button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+  button:disabled { opacity: .5; }
+  button.main { font-weight: 600; }
+  #actions { display: flex; gap: 8px; margin-bottom: 24px; }
+  /* Notes de version (Markdown du CHANGELOG) : titres et listes, en texte brut. */
+  #notes { border-top: 1px solid var(--line); padding-top: 16px; }
+  #notes:empty { display: none; }
+  #notes h2 { font-size: 13px; font-weight: 600; margin: 14px 0 4px; }
+  #notes h2:first-child { margin-top: 0; }
+  #notes ul { margin: 0 0 6px 18px; padding: 0; }
+  #notes p { margin: 0 0 6px; }
+</style><style>/*CSS*/</style></head>
+<body><main>
+  <h1>Mise à jour de Plume</h1>
+  <p class="hint" id="current"></p>
+  <p id="status"></p>
+  <div id="actions"></div>
+  <div id="notes"></div>
+</main>
+<script>
+  // Seule cette page (plume://update) est écoutée par Rust pour les mises à jour : chaque
+  // message est vérifié côté Rust d'après l'URL du document. Intégrée dans un cadre par une
+  // autre page, elle ne fait rien. Rien n'est installé sans un clic sur « Redémarrer pour
+  // mettre à jour », toujours affiché avec les notes de version.
+  if (window.top !== window) { document.documentElement.textContent = ''; throw new Error('cadre refusé'); }
+  const $ = id => document.getElementById(id);
+  const send = m => window.ipc.postMessage(m);
+  const el = (tag, text) => { const e = document.createElement(tag); if (text != null) e.textContent = text; return e; };
+
+  // Markdown simple (### titre, - élément, texte), affiché en texte brut : aucun HTML du
+  // manifeste n'est interprété.
+  const notes = text => {
+    const box = $('notes');
+    box.textContent = '';
+    let list = null;
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (!line) { list = null; continue; }
+      const strip = s => s.replace(/`/g, '');
+      if (line.startsWith('#')) { list = null; box.append(el('h2', strip(line.replace(/^#+\s*/, '')))); }
+      else if (/^[-*] /.test(line)) { if (!list) box.append(list = el('ul')); list.append(el('li', strip(line.slice(2)))); }
+      else if (list && /^\s/.test(raw)) list.lastChild.textContent += ' ' + strip(line); // suite d'un élément
+      else { list = null; box.append(el('p', strip(line))); }
+    }
+  };
+  const button = (text, msg, main) => {
+    const b = el('button', text);
+    if (main) b.className = 'main';
+    if (msg) b.addEventListener('click', () => send(msg)); else b.disabled = true;
+    return b;
+  };
+
+  // load({current, state, version, notes, message}) : envoyé par Rust.
+  window.load = s => {
+    $('current').textContent = 'Version installée : ' + s.current;
+    const status = $('status'), actions = $('actions');
+    status.classList.toggle('err', s.state === 'failed');
+    actions.textContent = '';
+    const v = 'Plume ' + s.version;
+    switch (s.state) {
+      case 'checking': status.textContent = 'Recherche de mises à jour…'; break;
+      case 'uptodate': status.textContent = 'Plume est à jour.'; actions.append(button('Rechercher à nouveau', 'check')); break;
+      case 'available': status.textContent = v + ' est disponible.'; actions.append(button('Télécharger', 'download', true)); break;
+      case 'downloading': status.textContent = 'Téléchargement et vérification de ' + v + '…'; actions.append(button('Téléchargement…')); break;
+      case 'ready': status.textContent = v + ' est téléchargée et vérifiée.'; actions.append(button('Redémarrer pour mettre à jour', 'install', true)); break;
+      case 'installing': status.textContent = 'Installation de ' + v + '…'; break;
+      case 'failed': status.textContent = s.message; actions.append(button('Réessayer', 'check')); break;
+      default: status.textContent = ''; actions.append(button('Rechercher des mises à jour', 'check', true));
+    }
+    notes(s.version ? s.notes : '');
+  };
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) send('get'); });
+  send('get');
+</script></body></html>

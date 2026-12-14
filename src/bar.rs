@@ -95,6 +95,7 @@ pub(crate) fn parse_ipc(body: &str) -> Option<Msg> {
         _ if body == "about" => Msg::About,
         Some(("dl-open", id)) => Msg::RecentDownload(id.parse().ok()?, false),
         Some(("dl-reveal", id)) => Msg::RecentDownload(id.parse().ok()?, true),
+        _ if body == "update-open" => Msg::OpenUpdate,
         Some(("dl-cancel", id)) => Msg::CancelDownload(id.parse().ok()?),
         _ => return None,
     })
@@ -295,6 +296,8 @@ impl App {
             // Ligne « Remplir un mot de passe… » du menu ⋯ : seulement si l'action existe.
             #[cfg(target_os = "macos")]
             Action::AutofillPasswords,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Action::CheckUpdates,
         ]
         .iter()
         .map(|a| {

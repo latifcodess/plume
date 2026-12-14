@@ -94,6 +94,16 @@ impl Rgb {
     }
 }
 
+/// Clé auto-update : ce que fait la recherche de mises à jour au lancement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AutoUpdate {
+    /// Petit message « Plume x.y.z est disponible ».
+    Notify,
+    /// Téléchargée et vérifiée en arrière-plan, puis « Redémarrer pour mettre à jour ».
+    Download,
+    Off,
+}
+
 /// Actions qu'un raccourci peut déclencher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -121,6 +131,9 @@ pub enum Action {
     /// Sélecteur de mots de passe du système (Édition > Remplissage automatique), macOS seulement.
     #[cfg(target_os = "macos")]
     AutofillPasswords,
+    /// Rechercher des mises à jour (macOS et Windows : seules plateformes publiées).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    CheckUpdates,
 }
 
 const NAMED_ACTIONS: &[(&str, Action)] = &[
@@ -146,6 +159,8 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("open_downloads", Action::OpenDownloads),
     #[cfg(target_os = "macos")]
     ("autofill_passwords", Action::AutofillPasswords),
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    ("check_updates", Action::CheckUpdates),
 ];
 
 impl Action {
@@ -296,6 +311,8 @@ pub struct Config {
     pub download_dir: String,
     /// Demander où enregistrer chaque téléchargement (boîte de dialogue du système).
     pub download_ask: bool,
+    /// Mises à jour au lancement : message, téléchargement en arrière-plan, ou rien.
+    pub auto_update: AutoUpdate,
     pub light: Palette,
     pub dark: Palette,
     /// Vide = police du système.
@@ -360,6 +377,7 @@ impl Default for Config {
             ui_css: String::new(),
             download_dir: String::new(),
             download_ask: false,
+            auto_update: AutoUpdate::Notify,
             light: Palette::default(),
             dark: Palette::default(),
             font_family: String::new(),
@@ -450,6 +468,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Confidentialité", "user-agent", "", "User-agent envoyé aux sites (nouveaux onglets) ; vide = celui du système."),
     ("Téléchargements", "download-dir", "", "Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système."),
     ("Téléchargements", "download-ask", "false", "Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows)."),
+    ("Mises à jour", "auto-update", "notify", "Recherche au lancement, une fois par 24 h (macOS et Windows) : notify (message discret), download (téléchargée en arrière-plan, installée seulement sur votre demande) ou off."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
     ("CSS", "ui-css", "", "Fichier CSS chargé après le style de Plume (barre, suggestions, menu, pages internes) ; chemin absolu ou relatif au dossier de config.txt."),
 ];
@@ -457,7 +476,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
 /// Ordre des catégories de `--show-default-config` et du README.
 pub const GROUPS: &[&str] = &[
     "Thème", "Couleurs des éléments", "Opacités", "Police", "Barre", "Onglets", "Formes", "Animations",
-    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Téléchargements", "Confidentialité", "Performance", "CSS",
+    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Téléchargements", "Mises à jour", "Confidentialité", "Performance", "CSS",
 ];
 
 /// Toutes les clés documentées, par catégorie : (groupe, clé, défaut, commentaire).
@@ -674,6 +693,14 @@ impl Config {
                 self.download_dir = v.into();
             }
             "download-ask" => self.download_ask = parse_bool(v)?,
+            "auto-update" => {
+                self.auto_update = match v.to_ascii_lowercase().as_str() {
+                    "notify" => AutoUpdate::Notify,
+                    "download" => AutoUpdate::Download,
+                    "off" => AutoUpdate::Off,
+                    _ => return Err("notify, download ou off attendu".into()),
+                }
+            }
             "ui-css" => {
                 if v.chars().any(char::is_control) {
                     return Err("chemin de fichier attendu".into());
@@ -827,6 +854,7 @@ impl Config {
             "ui-css" => self.ui_css = prev.ui_css.clone(),
             "download-dir" => self.download_dir = prev.download_dir.clone(),
             "download-ask" => self.download_ask = prev.download_ask,
+            "auto-update" => self.auto_update = prev.auto_update,
             // search-shortcut : une ligne invalide est ignorée, les autres restent.
             "search-shortcut" => {}
             key => {
@@ -1036,7 +1064,7 @@ pub fn default_config_text() -> String {
          # Actions : new_tab, close_tab, focus_address_bar, next_tab, previous_tab, goto_tab_1 à goto_tab_9,\n\
          # new_window, new_private_window, open_settings, reload_config, toggle_adblock_site, reload, back, forward,\n\
          # zoom_in, zoom_out, zoom_reset, open_menu, toggle_bookmark, open_history,\n\
-         # open_downloads, autofill_passwords (macOS).\n",
+         # open_downloads, autofill_passwords (macOS), check_updates (macOS, Windows).\n",
     );
     for k in default_keybinds() {
         out.push_str(&format!("keybind = {k}\n"));
