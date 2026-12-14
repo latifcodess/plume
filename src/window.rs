@@ -388,6 +388,10 @@ pub(crate) struct Win {
     pub(crate) private: Option<Private>,
     /// Passer en mode saisie dès que la barre est prête (nouvelle fenêtre privée).
     pub(crate) edit_on_ready: bool,
+    /// Derniers états de téléchargement envoyés à la barre et aux pages plume://downloads :
+    /// rien n'est renvoyé tant que le texte affiché ne change pas.
+    pub(crate) sent_downloads: RefCell<String>,
+    pub(crate) sent_active: RefCell<String>,
 }
 
 impl Win {
@@ -661,6 +665,8 @@ pub(crate) fn create_window(
         fullscreen: false,
         private,
         edit_on_ready: false,
+        sent_downloads: RefCell::default(),
+        sent_active: RefCell::default(),
     })
 }
 

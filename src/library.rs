@@ -53,7 +53,7 @@ impl App {
                 let _ = view.evaluate_script(&js);
             }
         }
-        self.send_active();
+        self.send_active(true);
     }
 
     /// Message de plume://downloads. Seuls les fichiers de la liste peuvent être ouverts ou

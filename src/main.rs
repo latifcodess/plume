@@ -149,6 +149,8 @@ struct App {
     menus: Menus,
     next_check: Instant,
     flush_at: Option<Instant>,
+    /// Prochain relevé des téléchargements en cours (None : aucun en cours, pas de réveil).
+    download_tick: Option<Instant>,
     /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
     pending_notice: Option<String>,
     /// Nouvelles fenêtres demandées (`true` = privée) : créées par la boucle (qui a accès à la
@@ -172,6 +174,10 @@ struct App {
     /// barre ; en mémoire seulement, fenêtres privées comprises).
     recent: Vec<Recent>,
 }
+
+/// Intervalle des relevés de progression pendant un téléchargement (environ 4 par seconde) :
+/// assez pour une barre fluide (transition CSS de 250 ms), sans coût mesurable.
+const DOWNLOAD_TICK: Duration = Duration::from_millis(250);
 
 /// Téléchargements gardés pour l'îlot, et montrés par fenêtre.
 const RECENT_MAX: usize = 30;
@@ -419,6 +425,21 @@ impl App {
         self.send_downloads();
     }
 
+    /// Progression relevée et affichée environ 4 fois par seconde, seulement pendant un
+    /// téléchargement : sans téléchargement en cours, la boucle n'est pas réveillée.
+    fn download_tick(&mut self, now: Instant) {
+        if self.active_downloads.is_empty() {
+            self.download_tick = None;
+            return;
+        }
+        let at = *self.download_tick.get_or_insert(now + DOWNLOAD_TICK);
+        if now >= at {
+            self.poll_downloads(now);
+            self.sync_downloads();
+            self.download_tick = Some(now + DOWNLOAD_TICK);
+        }
+    }
+
     /// Relève la progression de chaque téléchargement en cours (progress.rs).
     fn poll_downloads(&mut self, now: Instant) {
         for d in &mut self.active_downloads {
@@ -466,18 +487,27 @@ impl App {
             };
             let mut rows: Vec<String> = active.iter().map(|d| d.row_js()).collect();
             rows.extend(self.recent.iter().filter(|r| mine(r.win)).take(RECENT_SHOWN).map(Recent::row_js));
-            let _ = w.bar.evaluate_script(&format!("downloads({{ring:{ring},items:[{}]}})", rows.join(",")));
+            let js = format!("downloads({{ring:{ring},items:[{}]}})", rows.join(","));
+            if *w.sent_downloads.borrow() != js {
+                let _ = w.bar.evaluate_script(&js);
+                *w.sent_downloads.borrow_mut() = js;
+            }
         }
-        self.send_active();
+        self.send_active(false);
     }
 
     /// Téléchargements en cours dans les pages plume://downloads : ceux d'une fenêtre privée
-    /// ne sont montrés que dans cette fenêtre.
-    pub(crate) fn send_active(&self) {
+    /// ne sont montrés que dans cette fenêtre. Sans `force` (relevé périodique), seulement si
+    /// le texte a changé ; avec (page chargée ou liste modifiée), toujours.
+    pub(crate) fn send_active(&self, force: bool) {
         for w in &self.wins {
             let rows: Vec<String> =
                 self.active_downloads.iter().filter(|d| !d.private || d.win == Some(w.id())).map(ActiveDownload::row_js).collect();
             let js = format!("active([{}])", rows.join(","));
+            if !force && *w.sent_active.borrow() == js {
+                continue;
+            }
+            *w.sent_active.borrow_mut() = js.clone();
             for view in w.tabs.iter().filter(|t| local_page(&t.url) == Some("downloads")).filter_map(|t| t.view.as_ref()) {
                 let _ = view.evaluate_script(&js);
             }
@@ -871,6 +901,7 @@ fn main() -> wry::Result<()> {
         menus,
         next_check: Instant::now() + UNLOAD_CHECK,
         flush_at: None,
+        download_tick: None,
         pending_notice: warnings_notice(&warnings),
         want_windows: Vec::new(),
         watched: watched_files(&cfg),
@@ -900,7 +931,8 @@ fn main() -> wry::Result<()> {
                 app.flush_at = None;
             }
         }
-        let deadline = [app.unload().map(|_| app.next_check), app.flush_at].into_iter().flatten().min();
+        app.download_tick(now);
+        let deadline = [app.unload().map(|_| app.next_check), app.flush_at, app.download_tick].into_iter().flatten().min();
         *control_flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             // macOS : le menu s'installe une fois NSApp lancé (comme l'exemple tao de muda).
