@@ -155,7 +155,7 @@ fn signed_version(signature: &str) -> Option<String> {
     parse_version(rest).map(|_| rest.to_owned())
 }
 
-/// Adresse autorisée : HTTPS vers GitHub. Pour les essais seulement (PLUME_UPDATE_URL), un
+/// Adresse autorisée : HTTPS vers GitHub. Builds de debug seulement (PLUME_UPDATE_URL) : un
 /// serveur local en HTTP sur 127.0.0.1 ou localhost.
 pub fn allowed(url: &str) -> bool {
     let host_of = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
@@ -171,9 +171,21 @@ fn local(host: &str) -> bool {
     name == "127.0.0.1" || name == "localhost"
 }
 
+/// Variable d'environnement d'essai : lue par les builds de debug seulement. Un binaire release
+/// (celui qui est distribué) ne contient pas ce code et ignore ces variables.
+#[cfg(debug_assertions)]
+fn test_var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn test_var(_: &str) -> Option<String> {
+    None
+}
+
 /// Serveur de test : PLUME_UPDATE_URL, accepté seulement s'il est local (jamais un autre site).
 fn test_base() -> Option<String> {
-    let url = std::env::var("PLUME_UPDATE_URL").ok()?;
+    let url = test_var("PLUME_UPDATE_URL")?;
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
     local(rest.split('/').next().unwrap_or("")).then(|| if url.ends_with('/') { url } else { format!("{url}/") })
 }
@@ -203,10 +215,10 @@ fn fetch_text(url: &str) -> Result<String, Failure> {
     String::from_utf8(fetch(url, MAX_TEXT, CHECK_TIMEOUT)?).map_err(|_| Failure::Invalid)
 }
 
-/// Version actuelle : celle du binaire, ou PLUME_PRETEND_VERSION pour un essai (ne fait que
+/// Version actuelle : celle du binaire, ou PLUME_PRETEND_VERSION en debug (ne fait que
 /// rendre Plume plus ancien à ses propres yeux : la mise à jour reste vérifiée).
 pub fn current_version() -> String {
-    std::env::var("PLUME_PRETEND_VERSION").ok().filter(|v| parse_version(v).is_some()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+    test_var("PLUME_PRETEND_VERSION").filter(|v| parse_version(v).is_some()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
 /// Recherche : Some(manifeste) si une version plus récente est publiée pour cette plateforme.
@@ -334,9 +346,19 @@ mod tests {
             assert!(!allowed(bad), "{bad}");
         }
         // Sans PLUME_UPDATE_URL, un serveur local n'est pas accepté.
-        if std::env::var("PLUME_UPDATE_URL").is_err() {
+        if cfg!(not(debug_assertions)) || std::env::var("PLUME_UPDATE_URL").is_err() {
             assert!(!allowed("http://127.0.0.1:8765/plume-update.txt"));
         }
         assert!(local("127.0.0.1:8765") && local("localhost") && !local("127.0.0.1.evil.com"));
+    }
+
+    /// Binaire release : variables d'essai ignorées, même définies. À lancer avec
+    /// `PLUME_PRETEND_VERSION=0.0.1 PLUME_UPDATE_URL=http://127.0.0.1:8765/ cargo test --release`.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn release_ignores_test_variables() {
+        assert_eq!(test_base(), None);
+        assert_eq!(base(), LATEST);
+        assert_eq!(current_version(), env!("CARGO_PKG_VERSION"));
     }
 }

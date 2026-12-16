@@ -434,7 +434,8 @@ ligne (voir la note de release). Nouvelle paire, si besoin : `node scripts/make-
 
 ### Tester sans publier
 
-Deux variables d'environnement, pour les essais seulement :
+Deux variables d'environnement, lues **par les builds de debug seulement** (un Plume distribué
+les ignore) :
 
 - `PLUME_PRETEND_VERSION=0.0.1` : Plume se croit plus ancien (la mise à jour reste vérifiée) ;
 - `PLUME_UPDATE_URL=http://127.0.0.1:8765/` : cherche les fichiers sur ce serveur local au lieu
@@ -446,12 +447,22 @@ Deux variables d'environnement, pour les essais seulement :
 2. Récupérer ses fichiers (un dossier par artefact, regroupés ensuite) :
    `gh run download <id> -D /tmp/plume-update && cd /tmp/plume-update && mv */* .`
 3. Les servir : `cd /tmp/plume-update && python3 -m http.server 8765 --bind 127.0.0.1`.
-4. Copier une version installée de Plume.app (par exemple dans `~/Desktop/essai/`), puis lancer
-   son exécutable avec les variables :
-   `PLUME_PRETEND_VERSION=0.0.1 PLUME_UPDATE_URL=http://127.0.0.1:8765/ ~/Desktop/essai/Plume.app/Contents/MacOS/plume`.
+4. Dans le dépôt, mettre un binaire de debug dans une copie de Plume.app, la resigner, puis la
+   lancer avec les variables :
+
+   ```sh
+   cargo build
+   app="$HOME/Desktop/essai-plume/Plume.app"
+   mkdir -p "$HOME/Desktop/essai-plume"
+   ditto /Applications/Plume.app "$app"
+   cp target/debug/plume "$app/Contents/MacOS/plume"
+   codesign --force --deep --sign - "$app"
+   PLUME_PRETEND_VERSION=0.0.1 PLUME_UPDATE_URL=http://127.0.0.1:8765/ "$app/Contents/MacOS/plume"
+   ```
+
 5. ⋯ › Rechercher des mises à jour… › Télécharger › Redémarrer pour mettre à jour : la copie
-   d'essai est remplacée et relancée. Modifier un octet du `.dmg` servi doit faire refuser la
-   mise à jour.
+   d'essai est remplacée par la version release servie, puis relancée. Modifier un octet du
+   `.dmg` servi doit faire refuser la mise à jour.
 
 ## Mots de passe (macOS)
 
