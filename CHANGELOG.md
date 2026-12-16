@@ -5,6 +5,11 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.2.0] - 2026-12-16
+
+Première version publiée : elle contient aussi tout ce qui est décrit sous 0.1.0, restée à l'état
+de brouillon. Sous Windows, la mise à jour intégrée n'a pas encore été essayée sur un vrai PC.
+
 ### Ajouté
 - Mises à jour intégrées (macOS et Windows) : recherche au lancement (une fois par 24 h) et par
   « Rechercher des mises à jour… » ; `auto-update` = notify, download ou off ; page
@@ -29,7 +34,7 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
 ## [0.1.0] - 2026-12-13
 
-Première version publique : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du
+Première version : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du
 système (WebKit sur macOS, WebView2 sur Windows).
 
 ### Navigation
@@ -72,4 +77,5 @@ système (WebKit sur macOS, WebView2 sur Windows).
   `Plume-0.1.0-windows-x64.zip`, avec `LICENSE`, `NOTICE` et `THIRD_PARTY_LICENSES`.
 - Code sous licence MIT ; listes de blocage sous CC BY-SA 3.0.
 
+[0.2.0]: https://github.com/latifcodess/plume/releases/tag/v0.2.0
 [0.1.0]: https://github.com/latifcodess/plume/releases/tag/v0.1.0
