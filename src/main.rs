@@ -171,9 +171,9 @@ struct App {
     download_tick: Option<Instant>,
     /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
     pending_notice: Option<String>,
-    /// Nouvelles fenêtres demandées (`true` = privée ; adresse, sinon page d'accueil) : créées
+    /// Nouvelles fenêtres demandées (`true` = privée ; adresses, sinon page d'accueil) : créées
     /// par la boucle (qui a accès à la cible tao).
-    want_windows: Vec<(bool, Option<String>)>,
+    want_windows: Vec<(bool, Vec<String>)>,
     /// Navigateur par défaut du système : état et bandeau.
     default_browser: default_browser::State,
     /// Premier onglet sur la page d'accueil, et heure du lancement : un lien reçu juste après le
@@ -623,8 +623,8 @@ impl App {
                     self.zooms.set(&host, tab.zoom, self.cfg.default_zoom);
                 }
             }
-            Action::NewWindow => self.want_windows.push((false, None)),
-            Action::NewPrivateWindow => self.want_windows.push((true, None)),
+            Action::NewWindow => self.want_windows.push((false, Vec::new())),
+            Action::NewPrivateWindow => self.want_windows.push((true, Vec::new())),
             Action::ToggleBookmark => self.toggle_bookmark(t),
             Action::OpenMenu => {
                 let bar = &self.wins[t].bar;
@@ -1038,6 +1038,9 @@ fn main() -> wry::Result<()> {
             Event::LoopDestroyed => app.on_exit(),
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 app.focused = Some(window_id);
+                if let Some(w) = app.wins.iter_mut().find(|w| w.id() == window_id) {
+                    w.focused_at = Instant::now();
+                }
                 app.sync_menu();
                 app.refresh_default_browser();
                 // Rechargement à chaud : config.txt ou bookmarks.txt modifié pendant qu'on était ailleurs.
@@ -1077,14 +1080,19 @@ fn main() -> wry::Result<()> {
                     return;
                 }
                 // Nouvelle fenêtre (privée ou non) : premier onglet sur la page d'accueil, barre en saisie.
-                // Ouverte pour un lien externe : sur ce lien, sans saisie.
-                for (private, url) in std::mem::take(&mut app.want_windows) {
-                    let (id, edit) = (app.new_id(), url.is_none());
-                    let url = url.unwrap_or_else(|| app.cfg.homepage.clone());
+                // Ouverte pour des liens externes : sur ces liens, sans saisie.
+                for (private, urls) in std::mem::take(&mut app.want_windows) {
+                    let (id, edit) = (app.new_id(), urls.is_empty());
+                    let mut urls = urls.into_iter();
+                    let url = urls.next().unwrap_or_else(|| app.cfg.homepage.clone());
                     match create_window(target, &app.shared, &app.menus.menu, id, &url, private.then(Private::new)) {
                         Ok(mut w) => {
                             w.apply_theme(&app.cfg);
                             w.edit_on_ready = edit;
+                            for url in urls {
+                                let id = app.new_id();
+                                w.open(&app.shared, id, &url);
+                            }
                             w.window.set_visible(true);
                             w.window.set_focus();
                             app.focused = Some(w.id());

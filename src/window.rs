@@ -389,6 +389,8 @@ pub(crate) struct Win {
     pub(crate) fullscreen: bool,
     /// Fenêtre privée.
     pub(crate) private: Option<Private>,
+    /// Dernier passage au premier plan (à défaut, création).
+    pub(crate) focused_at: Instant,
     /// La barre a fini de charger (Msg::BarReady).
     pub(crate) ready: bool,
     /// Hauteur du bandeau sous la barre (default_browser.rs), 0 = aucun : la page est décalée.
@@ -686,6 +688,7 @@ pub(crate) fn create_window(
         overlay: 0.0,
         fullscreen: false,
         private,
+        focused_at: Instant::now(),
         ready: false,
         banner: 0.0,
         edit_on_ready: false,

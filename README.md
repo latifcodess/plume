@@ -437,8 +437,9 @@ Dock › Navigateur web par défaut.
   en cas de refus, le bandeau revient au prochain lancement. « Ne plus demander » écrit
   `check-default-browser = false` dans `config.txt`.
 - « Définir comme navigateur par défaut » reste disponible dans les Réglages et le menu ⋯.
-- Un lien cliqué dans une autre app s'ouvre dans un nouvel onglet de la fenêtre au premier plan ;
-  si Plume n'était pas lancé, à la place de la page d'accueil.
+- Un lien cliqué dans une autre app s'ouvre dans un nouvel onglet de la dernière fenêtre normale
+  utilisée, ou dans une nouvelle s'il n'y en a pas ; jamais dans une fenêtre privée. Si Plume
+  n'était pas lancé, il s'ouvre à la place de la page d'accueil.
 
 **Ligne de commande** : `plume <url>…` (`plume.exe <url>…` sous Windows) ouvre une ou plusieurs
 adresses, avec ou sans `https://`, ou des fichiers HTML. Sous macOS, le programme est

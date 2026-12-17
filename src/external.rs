@@ -4,7 +4,10 @@
 //! Même règle que pour les sites : jamais une page interne plume://. `accept` est le seul passage
 //! vers un onglet, et n'accepte que http, https et les fichiers HTML locaux.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use url::Url;
 
@@ -18,7 +21,7 @@ const MAX: usize = 20;
 
 /// Au lancement, un lien reçu dans ce délai remplace la page d'accueil (macOS l'envoie juste
 /// après le démarrage, pas dans les arguments).
-const AT_LAUNCH: std::time::Duration = std::time::Duration::from_secs(5);
+const AT_LAUNCH: Duration = Duration::from_secs(5);
 
 fn is_html(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| HTML.contains(&ext.to_ascii_lowercase().as_str()))
@@ -94,10 +97,11 @@ pub(crate) fn from_args(args: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 impl App {
-    /// Ouvre des liens externes dans la fenêtre au premier plan (nouveaux onglets), ou dans une
-    /// nouvelle fenêtre si aucune n'est ouverte. Liste vide : Plume passe seulement au premier plan.
+    /// Ouvre des liens externes en nouveaux onglets de la dernière fenêtre normale passée au
+    /// premier plan, sinon dans une nouvelle fenêtre : jamais dans une fenêtre privée. Liste
+    /// vide : Plume passe seulement au premier plan.
     pub(crate) fn open_external(&mut self, links: &[String]) {
-        let mut urls = links
+        let mut urls: Vec<String> = links
             .iter()
             .filter_map(|l| {
                 let url = accept(l);
@@ -106,21 +110,32 @@ impl App {
                 }
                 url
             })
-            .take(MAX);
-        let Some(t) = self.target(None) else {
-            self.want_windows.push((false, urls.next()));
+            .take(MAX)
+            .collect();
+        let target = if urls.is_empty() {
+            self.target(None)
+        } else {
+            latest_normal(self.wins.iter().map(|w| (w.private.is_some(), w.focused_at)))
+        };
+        let Some(mut t) = target else {
+            // Fenêtre déjà demandée par un lien précédent, pas encore créée : même fenêtre.
+            match self.want_windows.iter_mut().find(|(private, waiting)| !private && !waiting.is_empty()) {
+                Some((_, waiting)) => waiting.append(&mut urls),
+                None => self.want_windows.push((false, urls)),
+            }
             return;
         };
         // Plume vient de démarrer à cause de ce lien : il remplace la page d'accueil.
-        if !links.is_empty()
+        if !urls.is_empty()
             && let Some((id, at)) = self.launch.take()
             && at.elapsed() < AT_LAUNCH
             && let Some((w, i)) = self.find_tab(id)
-            && let Some(url) = urls.next()
         {
+            let url = urls.remove(0);
             let tab = &mut self.wins[w].tabs[i];
             load(tab, &url);
             tab.url = url;
+            t = w;
         }
         for url in urls {
             let id = self.new_id();
@@ -134,9 +149,24 @@ impl App {
     }
 }
 
+/// Fenêtre normale passée le plus récemment au premier plan, parmi des (privée, date).
+fn latest_normal(wins: impl Iterator<Item = (bool, Instant)>) -> Option<usize> {
+    wins.enumerate().filter(|(_, (private, _))| !private).max_by_key(|(_, (_, at))| *at).map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_a_private_window() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        // Privée au premier plan : la normale la plus récente, quel que soit l'ordre d'ouverture.
+        assert_eq!(latest_normal([(false, at(1)), (false, at(5)), (false, at(3)), (true, at(9))].into_iter()), Some(1));
+        assert_eq!(latest_normal([(true, at(9)), (true, at(2))].into_iter()), None); // nouvelle fenêtre
+        assert_eq!(latest_normal(std::iter::empty()), None);
+    }
 
     #[test]
     fn only_web_and_html_files() {
