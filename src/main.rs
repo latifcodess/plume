@@ -13,6 +13,7 @@ mod history;
 mod history_page;
 mod http;
 mod install;
+mod instance;
 mod library;
 mod menu;
 mod prefs;
@@ -896,9 +897,22 @@ fn main() -> wry::Result<()> {
         print!("{}", config::default_config_text());
         return Ok(());
     }
+    let mut urls = external::from_args(std::env::args().skip(1));
     // Reste d'une mise à jour : ancienne version, copies de travail (Windows : attend aussi la
-    // fermeture de l'ancien plume.exe).
-    install::cleanup();
+    // fermeture de l'ancien plume.exe). Relancé par une mise à jour : avant de chercher une autre
+    // instance, sinon l'ancienne qui se ferme serait trouvée. Sinon après : un second lancement ne
+    // touche pas à une installation en cours.
+    let updated = std::env::args().any(|a| a == install::UPDATED);
+    if updated {
+        install::cleanup();
+    }
+    let listener = match instance::claim(&urls) {
+        instance::Claim::Sent => return Ok(()), // ouvert par le Plume qui tourne déjà
+        instance::Claim::First(listener) => listener,
+    };
+    if !updated {
+        install::cleanup();
+    }
     let config_dir = config_dir();
     let config_path = config_dir.as_ref().map(|d| d.join("config.txt"));
     let (text, config_mtime) = read_config(config_path.as_deref());
@@ -938,7 +952,15 @@ fn main() -> wry::Result<()> {
 
     start_blocker(&shared.blocker, &shared.proxy);
     set_pages(&cfg);
-    let first = create_window(&event_loop, &shared, &menus.menu, 0, &cfg.homepage, None)?;
+    if let Some(listener) = listener {
+        instance::serve(listener, shared.proxy.clone());
+    }
+    // `plume <url>` : première adresse à la place de la page d'accueil, les autres en onglets.
+    let start = (!urls.is_empty()).then(|| urls.remove(0));
+    if !urls.is_empty() {
+        let _ = shared.proxy.send_event(Ev(None, Msg::External(urls)));
+    }
+    let first = create_window(&event_loop, &shared, &menus.menu, 0, start.as_deref().unwrap_or(&cfg.homepage), None)?;
     let mut app = App {
         focused: Some(first.id()),
         wins: vec![first],
@@ -961,12 +983,10 @@ fn main() -> wry::Result<()> {
         pending_notice: warnings_notice(&warnings),
         update: updater::State::Idle,
         update_at: updater::first_check(cfg.auto_update),
-        welcome: std::env::args()
-            .any(|a| a == install::UPDATED)
-            .then(|| format!("Plume {} est installée", env!("CARGO_PKG_VERSION"))),
+        welcome: updated.then(|| format!("Plume {} est installée", env!("CARGO_PKG_VERSION"))),
         want_windows: Vec::new(),
         default_browser: default_browser::State::new(),
-        launch: Some((0, Instant::now())),
+        launch: start.is_none().then(|| (0, Instant::now())),
         watched: watched_files(&cfg),
         zooms: SiteZoom::load(),
         geometry: None,

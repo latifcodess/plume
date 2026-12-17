@@ -1,8 +1,10 @@
 //! Liens venus de l'extérieur : envoyés par le système (Event::Opened de tao : clic dans une
-//! autre app, fichier HTML ouvert avec Plume).
+//! autre app, fichier HTML ouvert avec Plume) ou par la ligne de commande (`plume <url>`).
 //!
 //! Même règle que pour les sites : jamais une page interne plume://. `accept` est le seul passage
 //! vers un onglet, et n'accepte que http, https et les fichiers HTML locaux.
+
+use std::path::Path;
 
 use url::Url;
 
@@ -52,6 +54,43 @@ fn encode(url: &str) -> String {
         }
     }
     out
+}
+
+/// Argument de la ligne de commande : adresse complète, fichier HTML existant, ou adresse sans
+/// « https:// » (exemple.com/page, localhost:8080).
+fn from_arg(arg: &str) -> Option<String> {
+    if arg.contains("://") {
+        return accept(arg);
+    }
+    if is_html(arg) && Path::new(arg).is_file() {
+        let path = std::path::absolute(arg).ok()?;
+        return accept(Url::from_file_path(path).ok()?.as_str());
+    }
+    // « schéma:… » (javascript:, plume:…) refusé ; « hôte:port » accepté.
+    let port = arg.split_once(':').is_none_or(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let host = arg.split(['/', '?', '#', ':']).next().unwrap_or("");
+    let address = port && !arg.contains(char::is_whitespace) && (host.contains('.') || host == "localhost");
+    // Serveur local de développement : rarement en HTTPS.
+    let scheme = if matches!(host, "localhost" | "127.0.0.1") { "http" } else { "https" };
+    address.then(|| accept(&format!("{scheme}://{arg}"))).flatten()
+}
+
+/// Adresses de la ligne de commande (sans le nom du programme). Options ignorées ; un argument
+/// qui n'est pas une adresse est signalé dans le terminal.
+pub(crate) fn from_args(args: impl Iterator<Item = String>) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            args.next(); // son numéro de processus
+        } else if !arg.starts_with('-') {
+            match from_arg(&arg) {
+                Some(url) => urls.push(url),
+                None => eprintln!("plume: « {arg} » ignoré (adresse http(s) ou fichier HTML attendu)"),
+            }
+        }
+    }
+    urls
 }
 
 impl App {
@@ -122,5 +161,19 @@ mod tests {
         assert_eq!(accept("https://a.example/x|y?q={1}&p=100%").as_deref(), Some("https://a.example/x%7Cy?q=%7B1%7D&p=100%25"));
         assert_eq!(accept("https://a.example/%C3%A9").as_deref(), Some("https://a.example/%C3%A9"));
         assert_eq!(accept("https://a.example/é b").as_deref(), Some("https://a.example/%C3%A9%20b"));
+    }
+
+    #[test]
+    fn arguments() {
+        let parse = |a: &[&str]| from_args(a.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&["https://a.example/"]), ["https://a.example/"]);
+        assert_eq!(parse(&["example.com/x", "localhost:8080"]), ["https://example.com/x", "http://localhost:8080/"]);
+        assert!(parse(&["--updated", "--wait-pid", "1234", "-psn_0_1"]).is_empty());
+        assert!(parse(&["plume://settings", "plume:a.b", "javascript:a.b", "deux mots.fr", "mot", "/absent.html"]).is_empty());
+        let file = std::env::temp_dir().join(format!("plume essai {}.html", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let urls = parse(&[file.to_str().unwrap()]);
+        assert!(urls.len() == 1 && urls[0].starts_with("file:///") && urls[0].contains("plume%20essai"), "{urls:?}");
+        std::fs::remove_file(file).unwrap();
     }
 }
