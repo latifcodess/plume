@@ -32,5 +32,39 @@
 	     AppKit les affiche dans la langue de développement par défaut (anglais). -->
 	<key>CFBundleAllowMixedLocalizations</key>
 	<true/>
+	<!-- Navigateur : liens http(s), pour que Plume soit proposé dans Réglages Système › Bureau et
+	     Dock › Navigateur web par défaut. Reçus par application:openURLs: (src/external.rs). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Adresse web</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>http</string>
+				<string>https</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Fichiers HTML : « Ouvrir avec » seulement (Alternate), sans prendre la place de l'app
+	     qui les ouvre déjà. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Page web</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.html</string>
+				<string>public.xhtml</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

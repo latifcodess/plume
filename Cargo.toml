@@ -11,6 +11,8 @@ dirs = "7"
 minisign-verify = "0.3"
 muda = "0.22"
 tao = "0.38.0"
+# Liens externes (système, ligne de commande) : analyse et normalisation. Déjà tirée par tao.
+url = "2"
 urlencoding = "2"
 wry = "0.58.2"
 

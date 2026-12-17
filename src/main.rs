@@ -6,6 +6,7 @@ mod bar;
 mod bookmarks;
 mod config;
 mod downloads;
+mod external;
 mod guard;
 mod history;
 mod history_page;
@@ -123,6 +124,8 @@ enum Msg {
     UpdatePage(updater::Command),
     /// Clic sur « Plume x.y.z est disponible » : ouvre plume://update.
     OpenUpdate,
+    /// Liens venus de l'extérieur (système, ligne de commande) : filtrés par external.rs.
+    External(Vec<String>),
 }
 
 /// Événement de la boucle : message, et fenêtre concernée quand il vient de sa barre. Sinon
@@ -163,9 +166,12 @@ struct App {
     download_tick: Option<Instant>,
     /// Message à afficher quand la première barre sera prête (erreurs de config au démarrage).
     pending_notice: Option<String>,
-    /// Nouvelles fenêtres demandées (`true` = privée) : créées par la boucle (qui a accès à la
-    /// cible tao).
-    want_windows: Vec<bool>,
+    /// Nouvelles fenêtres demandées (`true` = privée ; adresse, sinon page d'accueil) : créées
+    /// par la boucle (qui a accès à la cible tao).
+    want_windows: Vec<(bool, Option<String>)>,
+    /// Premier onglet sur la page d'accueil, et heure du lancement : un lien reçu juste après le
+    /// remplace (external.rs).
+    launch: Option<(u32, Instant)>,
     /// Thèmes et ui-css lus, avec leur date de modification (rechargement à chaud).
     watched: Vec<(PathBuf, Option<SystemTime>)>,
     /// Zoom mémorisé par site (remember-zoom).
@@ -610,8 +616,8 @@ impl App {
                     self.zooms.set(&host, tab.zoom, self.cfg.default_zoom);
                 }
             }
-            Action::NewWindow => self.want_windows.push(false),
-            Action::NewPrivateWindow => self.want_windows.push(true),
+            Action::NewWindow => self.want_windows.push((false, None)),
+            Action::NewPrivateWindow => self.want_windows.push((true, None)),
             Action::ToggleBookmark => self.toggle_bookmark(t),
             Action::OpenMenu => {
                 let bar = &self.wins[t].bar;
@@ -623,6 +629,10 @@ impl App {
 
     /// Traite un message ; `win` = fenêtre de la barre émettrice (sinon premier plan).
     fn handle(&mut self, win: Option<WindowId>, msg: Msg) {
+        // Avant tout : le seul message utile sans fenêtre ouverte.
+        if let Msg::External(links) = msg {
+            return self.open_external(&links);
+        }
         let Some(t) = self.target(win) else { return };
         let blocker = self.shared.blocker.clone();
         match msg {
@@ -769,6 +779,7 @@ impl App {
             Msg::RecentDownload(id, reveal) => return self.recent_download(id, reveal),
             Msg::UpdatePage(cmd) => return self.update_page(cmd),
             Msg::OpenUpdate => return self.open_update(t, false),
+            Msg::External(_) => return, // traité plus haut
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
                 if let Some((w, i)) = self.find_tab(id) {
@@ -945,6 +956,7 @@ fn main() -> wry::Result<()> {
             .any(|a| a == install::UPDATED)
             .then(|| format!("Plume {} est installée", env!("CARGO_PKG_VERSION"))),
         want_windows: Vec::new(),
+        launch: Some((0, Instant::now())),
         watched: watched_files(&cfg),
         zooms: SiteZoom::load(),
         geometry: None,
@@ -1015,6 +1027,12 @@ fn main() -> wry::Result<()> {
                     }
                 }
             }
+            // macOS : lien cliqué dans une autre app, fichier HTML ouvert avec Plume. Repassé par
+            // la boucle, qui sait créer une fenêtre.
+            Event::Opened { urls } => {
+                let links = urls.iter().map(|u| u.to_string()).collect();
+                let _ = app.shared.proxy.send_event(Ev(None, Msg::External(links)));
+            }
             Event::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => {
                 for w in &app.wins {
                     w.window.set_background_color(Some(bg_color(effective_theme(&w.window, app.cfg.theme), &app.cfg)));
@@ -1028,12 +1046,14 @@ fn main() -> wry::Result<()> {
                     return;
                 }
                 // Nouvelle fenêtre (privée ou non) : premier onglet sur la page d'accueil, barre en saisie.
-                for private in std::mem::take(&mut app.want_windows) {
-                    let (id, home) = (app.new_id(), app.cfg.homepage.clone());
-                    match create_window(target, &app.shared, &app.menus.menu, id, &home, private.then(Private::new)) {
+                // Ouverte pour un lien externe : sur ce lien, sans saisie.
+                for (private, url) in std::mem::take(&mut app.want_windows) {
+                    let (id, edit) = (app.new_id(), url.is_none());
+                    let url = url.unwrap_or_else(|| app.cfg.homepage.clone());
+                    match create_window(target, &app.shared, &app.menus.menu, id, &url, private.then(Private::new)) {
                         Ok(mut w) => {
                             w.apply_theme(&app.cfg);
-                            w.edit_on_ready = true;
+                            w.edit_on_ready = edit;
                             w.window.set_visible(true);
                             w.window.set_focus();
                             app.focused = Some(w.id());
