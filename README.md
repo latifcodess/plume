@@ -292,7 +292,7 @@ Variables CSS (sur `:root`) : `--bg`, `--fg`, `--muted`, `--accent`, `--line`, `
 - Une variable mise dans `:root` vaut en clair et en sombre ; pour un seul des deux, l'écrire dans
   `@media (prefers-color-scheme: dark)` ou `light`.
 - Hauteur de la barre : régler `bar-height`, pas `--bar-h` (la fenêtre ne suivrait pas).
-- `--x`, `--xr`, `--l`, `--w`, `--mr`, `--p` et `--win-h` sont calculées par Plume : ne pas les définir.
+- `--x`, `--xr`, `--l`, `--w`, `--mr`, `--p`, `--banner-h` et `--win-h` sont calculées par Plume : ne pas les définir.
 
 Classes et éléments de la barre :
 
@@ -303,6 +303,7 @@ Classes et éléments de la barre :
 | `#back`, `#fwd`, `#new`, `#dl`, `#gear`, `#more`, `#more.on` | boutons précédent, suivant, nouvel onglet, téléchargements, réglages, menu (ouvert) |
 | `#dl.on`, `#dl.open`, `#dl.busy`, `#dl.spin`, `#dl .track`, `#dl .ring` | bouton des téléchargements : visible, îlot ouvert, en cours, taille inconnue ; piste et anneau |
 | `#pv` | icône de fenêtre privée |
+| `html.banner`, `#banner`, `#banner span`, `#banner .set`, `#banner .never` | bandeau « navigateur par défaut » : affiché, boîte, texte, « Définir par défaut », « Ne plus demander » |
 | `#tabs`, `.t`, `.t.on`, `.t.off`, `.t.load`, `.t.allow` | onglets : actif, déchargé, en chargement, bloqueur coupé |
 | `.t .l`, `.t .x`, `.t .d`, `.t.on::after`, `.t.load::before` | titre, croix, point « bloqueur coupé », trait de l'onglet actif, anneau de chargement |
 | `#field`, `#url`, `#ghost`, `#typed`, `#rest` | champ d'adresse, texte ; calque de la complétion : partie tapée (invisible), complétion en gris |
@@ -322,6 +323,7 @@ Pages internes :
 | `body`, `main`, `h1`, `h2`, `.hint` | page, colonne, titre, sous-titre, texte gris (toutes, sauf la page vide, qui n'a que `body`) |
 | `button.danger`, `.confirming`, `#clear`, `#confirm`, `#cancel`, `#confirm-clear` | bouton de suppression ; confirmation en cours, effacer, bloc de confirmation, annuler, confirmer |
 | `section`, `.row`, `.name`, `input[type=checkbox]` | Réglages : section, rangée, intitulé, interrupteur |
+| `#default-section`, `#default-text`, `#default-browser` | Réglages : navigateur par défaut (section, texte, bouton) |
 | `#search`, `#adblock`, `#adblock-hint`, `#history-section`, `#history`, `#entries`, `#unload`, `#open-config`, `#reload-config`, `#path` | Réglages : moteur, bloqueur et sa note, historique (section, interrupteur, nombre), déchargement, fichier de configuration (ouvrir, recharger, chemin) |
 | `#allowed`, `#bookmarks`, `#bookmarks .host`, `#bookmarks .mv` | Réglages : exceptions du bloqueur, favoris, domaine, boutons ↑ ↓ |
 | `#tools`, `.bar`, `#q`, `#list`, `#empty`, `#private`, `body.private` | Historique et Téléchargements : barre d'outils, recherche, liste, liste vide, note de fenêtre privée |
@@ -400,7 +402,7 @@ menu (⋯, ou l'action `open_menu`). Le menu s'affiche par-dessus la page comme 
 suggestions et se ferme avec Échap ou un clic à côté ; ↑/↓ et Entrée pour le parcourir au clavier.
 Il propose : nouvel onglet, nouvelle fenêtre, nouvelle fenêtre privée, zoom (− / 100 % / +), bloqueur sur ce site,
 moteur de recherche, historique, téléchargements, « Remplir un mot de passe… » (macOS), thème
-(système, clair, sombre), réglages, ouvrir ou recharger le fichier de configuration, et « À propos
+(système, clair, sombre), réglages, navigateur par défaut (macOS), ouvrir ou recharger le fichier de configuration, et « À propos
 de Plume ». Chaque ligne affiche son raccourci actuel
 (d'après les `keybind`). Les deux boutons se masquent avec `show-settings-button` et
 `show-menu-button`.
@@ -423,6 +425,33 @@ mener, ni par un lien, une redirection, `window.location`, un formulaire, `windo
 cadre : la navigation est refusée (et signalée dans le terminal). Les pages internes refusent
 aussi d'être affichées dans un cadre. Les liens qui ouvrent une nouvelle fenêtre
 (`target=_blank`, `window.open`) s'ouvrent dans un nouvel onglet.
+
+## Navigateur par défaut et liens externes
+
+**macOS** : Plume.app déclare les liens `http` et `https` et les fichiers HTML. Elle doit être dans
+**/Applications** pour que macOS l'enregistre et la propose dans Réglages Système › Bureau et
+Dock › Navigateur web par défaut.
+
+- Tant que Plume n'est pas le navigateur par défaut, un bandeau le propose sous la barre à chaque
+  lancement (jamais en fenêtre privée). « Définir par défaut » affiche la confirmation de macOS ;
+  en cas de refus, le bandeau revient au prochain lancement. « Ne plus demander » écrit
+  `check-default-browser = false` dans `config.txt`.
+- « Définir comme navigateur par défaut » reste disponible dans les Réglages et le menu ⋯.
+- Un lien cliqué dans une autre app s'ouvre dans un nouvel onglet de la fenêtre au premier plan ;
+  si Plume n'était pas lancé, à la place de la page d'accueil.
+
+**Ligne de commande** : `plume <url>…` (`plume.exe <url>…` sous Windows) ouvre une ou plusieurs
+adresses, avec ou sans `https://`, ou des fichiers HTML. Sous macOS, le programme est
+`/Applications/Plume.app/Contents/MacOS/plume`, ou `open -a Plume <url>`.
+
+**Une seule instance** : si Plume tourne déjà, un second lancement lui transmet ses adresses et le
+fait passer au premier plan. Les builds de debug (`cargo run`) sont à part.
+
+**Windows** : Plume ne peut pas encore être choisi comme navigateur par défaut (il faut l'inscrire
+dans le registre).
+
+Un lien externe suit la même règle qu'un site : `http`, `https` et fichiers HTML seulement, jamais
+une page `plume://`.
 
 ## Mises à jour
 

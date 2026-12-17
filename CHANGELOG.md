@@ -5,6 +5,13 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+- macOS : Plume peut devenir le navigateur par défaut. Liens http(s) et fichiers HTML déclarés et
+  reçus du système ; bandeau discret au lancement (`check-default-browser`), bouton dans les
+  Réglages et le menu ⋯.
+- `plume <url>` ouvre une adresse ou un fichier HTML. Une seule instance : un second lancement
+  transmet ses adresses au Plume qui tourne déjà.
+
 ### Corrigé
 - `shadow = false` retire aussi l'ombre de l'îlot des téléchargements.
 
