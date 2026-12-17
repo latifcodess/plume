@@ -3,7 +3,7 @@
 Les changements notables de Plume. Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) ;
 versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
-## [Non publié]
+## [0.3.0] - 2026-12-17
 
 ### Ajouté
 - macOS : Plume peut devenir le navigateur par défaut. Liens http(s) et fichiers HTML déclarés et
@@ -89,4 +89,5 @@ système (WebKit sur macOS, WebView2 sur Windows).
   `Plume-0.1.0-windows-x64.zip`, avec `LICENSE`, `NOTICE` et `THIRD_PARTY_LICENSES`.
 - Code sous licence MIT ; listes de blocage sous CC BY-SA 3.0.
 
+[0.3.0]: https://github.com/latifcodess/plume/releases/tag/v0.3.0
 [0.2.0]: https://github.com/latifcodess/plume/releases/tag/v0.2.0
