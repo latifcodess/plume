@@ -28,7 +28,7 @@
   /* Îlot : autour de lui, la page doit rester visible. Un fond « transparent » ne suffit pas :
      WebKit peint alors le fond par défaut du document, opaque en mode sombre. Un fond non nul
      mais invisible (alpha 1/255) garde la vue réellement transparente, en clair comme en sombre. */
-  html.list:not(.blank), html.menu { background: rgb(128 128 128 / .004); }
+  html.list:not(.blank), html.menu, html.dlopen { background: rgb(128 128 128 / .004); }
   body {
     height: var(--bar-h);
     display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;

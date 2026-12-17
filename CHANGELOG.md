@@ -13,6 +13,8 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
   transmet ses adresses au Plume qui tourne déjà.
 
 ### Corrigé
+- La page reste visible autour de l'îlot des téléchargements, au lieu d'un fond opaque sur toute la
+  largeur.
 - `shadow = false` retire aussi l'ombre de l'îlot des téléchargements.
 
 ## [0.2.0] - 2026-12-16
