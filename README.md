@@ -171,7 +171,7 @@ thème. Vide = dérivée des couleurs de base, comme aujourd'hui.
 | `island-radius` | Rayon des coins de l'îlot des suggestions, en px (0 à 32). | `12` |
 | `menu-radius` | Rayon des coins du menu ⋯, en px (0 à 32). | `12` |
 | `island-width` | Largeur maximale de l'îlot des suggestions, en px (240 à 1600). | `720` |
-| `shadow` | Ombre sous l'îlot et le menu (true ou false). | `true` |
+| `shadow` | Ombre sous les îlots et le menu (true ou false). | `true` |
 | `selection-indicator-thickness` | Épaisseur du trait de la ligne choisie, en px (1 à 6). | `2` |
 
 ### Animations

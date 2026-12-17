@@ -1168,6 +1168,9 @@ tab-align = center", &Config::default());
         assert!(!styled.contains("--icon:"), "{styled}");
         assert!(styled.contains("@media (prefers-color-scheme: light){:root{--menu-bg:#fafafa;}}"), "{styled}");
         assert!(styled.ends_with("{transition:none!important;animation:none!important}"), "{styled}");
+        // shadow = false : suggestions, menu ⋯ et îlot des téléchargements.
+        let (flat, _) = Config::parse("shadow = false", &Config::default());
+        assert!(appearance_css(&flat).contains("#list,#menu,#dlpanel{box-shadow:none!important}"));
     }
 
     #[test]

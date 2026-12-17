@@ -86,7 +86,7 @@ pub const STYLE: &[StyleKey] = &[
     k("Formes", "island-radius", "island-radius", Px(0.0, 32.0), "12", "Rayon des coins de l'îlot des suggestions, en px (0 à 32)."),
     k("Formes", "menu-radius", "menu-radius", Px(0.0, 32.0), "12", "Rayon des coins du menu ⋯, en px (0 à 32)."),
     k("Formes", "island-width", "island-w", Px(240.0, 1600.0), "720", "Largeur maximale de l'îlot des suggestions, en px (240 à 1600)."),
-    k("Formes", "shadow", "", Off("#list,#menu{box-shadow:none!important}"), "true", "Ombre sous l'îlot et le menu (true ou false)."),
+    k("Formes", "shadow", "", Off("#list,#menu,#dlpanel{box-shadow:none!important}"), "true", "Ombre sous les îlots et le menu (true ou false)."),
     k("Formes", "selection-indicator-thickness", "sel-w", Px(1.0, 6.0), "2", "Épaisseur du trait de la ligne choisie, en px (1 à 6)."),
     // Animations.
     k("Animations", "animations", "", Off("*,*::before,*::after{transition:none!important;animation:none!important}"), "true", "Animations et transitions de l'interface (true ou false)."),

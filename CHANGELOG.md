@@ -5,6 +5,9 @@ versions selon [Semantic Versioning](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+- `shadow = false` retire aussi l'ombre de l'îlot des téléchargements.
+
 ## [0.2.0] - 2026-12-16
 
 Première version publiée : elle contient aussi tout ce qui est décrit sous 0.1.0, restée à l'état
