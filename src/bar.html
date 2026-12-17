@@ -13,6 +13,7 @@
     --bar-h: 40px; --font-size: 12px; --tab-max: none; --tab-justify: flex-start;
     --tab-gap: 6px; --bar-pad: 12px; --addr-pad: 16px;
     --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --banner-h: 0px; /* bandeau sous la barre, 0 = aucun (defaultBanner) */
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -141,6 +142,20 @@
   html.edit #field { display: block; }
   @keyframes in { from { opacity: 0; } }
 
+  /* Bandeau « navigateur par défaut », sous la barre : la page est décalée d'autant par Rust.
+     Les îlots (suggestions, menus) passent par-dessus. */
+  #banner {
+    display: none; position: fixed; top: var(--bar-h); left: 0; right: 0; height: var(--banner-h);
+    align-items: center; justify-content: center; gap: 12px; padding: 0 16px; white-space: nowrap;
+    background: var(--bar-bg, var(--bg)); border-bottom: 1px solid var(--bar-line, var(--line));
+  }
+  html.banner #banner { display: flex; }
+  #banner span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); line-height: 1.4; }
+  #banner button { width: auto; height: 22px; padding: 0 10px; border-radius: 6px; font: inherit; opacity: 1; }
+  #banner .set { background: var(--on); color: var(--fg); }
+  #banner .never { padding: 0; }
+  #banner .never:hover { text-decoration: underline; }
+
   /* Suggestions, deux affichages :
      - html.blank (onglet vide) : dans l'espace vide de la page, sans cadre, même fond qu'elle,
        texte des lignes à l'aplomb du texte du champ ;
@@ -149,11 +164,11 @@
     display: none; position: fixed; top: var(--bar-h); font-size: calc(var(--font-size) + 1px);
     background: var(--newtab-bg, var(--bg)); color: var(--list-fg, var(--fg));
     /* Trop de lignes pour la fenêtre (favoris) : défile, sans barre visible. */
-    max-height: calc(var(--win-h, 100000px) - var(--bar-h) - 24px); overflow-y: auto; scrollbar-width: none;
+    max-height: calc(var(--win-h, 100000px) - var(--bar-h) - var(--banner-h) - 24px); overflow-y: auto; scrollbar-width: none;
   }
   #list::-webkit-scrollbar { display: none; }
   html.list #list { display: block; }
-  html.blank #list { left: 0; right: 0; padding: 8px var(--xr, 16px) 12px calc(var(--x, 92px) - 30px); }
+  html.blank #list { top: calc(var(--bar-h) + var(--banner-h)); left: 0; right: 0; padding: 8px var(--xr, 16px) 12px calc(var(--x, 92px) - 30px); }
   html.list.blank { background: var(--newtab-bg, var(--bg)); }
   html:not(.blank) #list {
     top: calc(var(--bar-h) + 6px); left: var(--l, 8px); width: var(--w, 720px); padding: 6px; background: var(--island-bg, var(--bg));
@@ -258,6 +273,7 @@
   <button id="dl" title="Téléchargements"><svg width="14" height="14" viewBox="0 0 16 16"><circle class="track" cx="8" cy="8" r="6.6"/><circle class="ring" cx="8" cy="8" r="6.6" pathLength="100"/><path d="M8 4.6v6M5.6 8.3L8 10.7l2.4-2.4"/></svg></button>
   <button id="gear" title="Réglages"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="2"/><path d="M7 1.2v1.6M7 11.2v1.6M1.2 7h1.6M11.2 7h1.6M2.9 2.9l1.1 1.1M10 10l1.1 1.1M2.9 11.1L4 10M10 4l1.1-1.1"/><circle cx="7" cy="7" r="4.1"/></svg></button>
   <button id="more" title="Menu"><svg width="14" height="14"><circle cx="3" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="11" cy="7" r=".9" fill="currentColor"/></svg></button>
+  <div id="banner"><span>Plume n'est pas votre navigateur par défaut.</span><button class="set">Définir par défaut</button><button class="never">Ne plus demander</button></div>
   <div id="list"></div>
   <div id="menu" role="menu"></div>
   <div id="dlpanel"></div>
@@ -296,6 +312,16 @@
   };
   note.addEventListener('click', () => { if (noteAction) send(noteAction); hideNote(); });
 
+
+  // defaultBanner(px) : affiche (hauteur) ou retire (0) le bandeau « navigateur par défaut ».
+  window.defaultBanner = h => {
+    root.style.setProperty('--banner-h', h + 'px');
+    root.classList.toggle('banner', h > 0);
+    sync();
+  };
+  $('banner').addEventListener('mousedown', e => e.preventDefault()); // pas de focus volé
+  $('banner').querySelector('.set').addEventListener('click', () => send('set:default-browser'));
+  $('banner').querySelector('.never').addEventListener('click', () => send('set:check-default-browser:off'));
 
   let full = ''; // URL complète de l'onglet actif
   const host = u => {
@@ -611,6 +637,10 @@
       theme.append(zb(label, 'Thème ' + label.toLowerCase(), 'set:theme:' + name, name === s.theme ? 'cur' : ''));
     menuEl.append(theme, el('hr'),
       item('Réglages…', k.open_settings, act('act:open_settings')),
+      // Absent là où Plume ne peut pas le demander (Windows, Linux).
+      ...(s.defaultBrowser === null ? [] : [s.defaultBrowser
+        ? item('Plume est votre navigateur par défaut', '', () => {}, { disabled: true })
+        : item('Définir comme navigateur par défaut', '', act('set:default-browser'))]),
       item('Ouvrir le fichier de configuration', '', act('set:open-config')),
       item('Recharger la configuration', k.reload_config, act('act:reload_config')),
       el('hr'),
@@ -768,7 +798,7 @@
   // le menu et l'îlot des téléchargements. Dans la barre, tout clic hors d'un îlot et de son
   // bouton le ferme aussi.
   document.addEventListener('mousedown', e => {
-    if (e.clientY >= BAR && !e.target.closest('#list, #menu, #dlpanel')) { e.preventDefault(); url.blur(); closeMenu(); closeDl(); }
+    if (e.clientY >= BAR && !e.target.closest('#list, #menu, #dlpanel, #banner')) { e.preventDefault(); url.blur(); closeMenu(); closeDl(); }
     else {
       if (menuOpen && !e.target.closest('#menu, #more')) closeMenu();
       if (dlOpen && !e.target.closest('#dlpanel, #dl')) closeDl();

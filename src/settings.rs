@@ -21,6 +21,10 @@ pub enum Setting {
     /// Ouvre config.txt dans l'éditeur par défaut du système.
     OpenConfig,
     ReloadConfig,
+    /// Faire de Plume le navigateur par défaut (macOS demande confirmation).
+    DefaultBrowser,
+    /// Bandeau « navigateur par défaut » au lancement (« Ne plus demander » = false).
+    CheckDefaultBrowser(bool),
     /// Favori n° i : renommer, retirer, monter (true) ou descendre d'un cran.
     BookmarkRename(usize, String),
     BookmarkRemove(usize),
@@ -32,7 +36,7 @@ const MAX_UNLOAD_MIN: u64 = 7 * 24 * 60;
 
 /// Lit un message de la page : `get`, `search:<moteur>`, `adblock:on|off`, `history:on|off`,
 /// `unload:<minutes>`, `unallow:<domaine>`, `clear-history`, `open-config`, `reload-config`,
-/// `bm-rename:<i>:<nom>`, `bm-remove:<i>`, `bm-up:<i>`, `bm-down:<i>`.
+/// `default-browser`, `check-default-browser:on|off`, `bm-rename:<i>:<nom>`, `bm-remove:<i>`, `bm-up:<i>`, `bm-down:<i>`.
 pub fn parse(body: &str) -> Option<Setting> {
     let (cmd, arg) = body.split_once(':').unwrap_or((body, ""));
     let on = |v: &str| match v {
@@ -51,6 +55,8 @@ pub fn parse(body: &str) -> Option<Setting> {
         "clear-history" if arg.is_empty() => Setting::ClearHistory,
         "open-config" if arg.is_empty() => Setting::OpenConfig,
         "reload-config" if arg.is_empty() => Setting::ReloadConfig,
+        "default-browser" if arg.is_empty() => Setting::DefaultBrowser,
+        "check-default-browser" => Setting::CheckDefaultBrowser(on(arg)?),
         "bm-rename" => {
             let (i, name) = arg.split_once(':')?;
             Setting::BookmarkRename(i.parse().ok()?, name.into())
@@ -87,6 +93,8 @@ pub struct State<'a> {
     /// Chemin de config.txt, affiché sous les boutons.
     pub config_path: String,
     pub adblock: bool,
+    /// Plume est le navigateur par défaut ; None : impossible à demander ici.
+    pub default_browser: Option<bool>,
     pub history: bool,
     pub entries: usize,
     pub unload_min: u64,
@@ -107,17 +115,27 @@ pub fn engines_js(search_url: &str) -> String {
     engines.join(",")
 }
 
+/// `true`, `false` ou `null`.
+pub fn option_js(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    }
+}
+
 /// Appel `load({...})` pour la page de réglages (chaînes échappées par js_str).
 pub fn state_js(s: &State) -> String {
     use crate::js_str;
     let allowed: Vec<String> = s.allowed.iter().map(|d| js_str(d)).collect();
     let bookmarks: Vec<String> = s.bookmarks.iter().map(|b| format!("[{},{}]", js_str(&b.name), js_str(&b.url))).collect();
     format!(
-        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{},bookmarks:[{}]}})",
+        "load({{search:{},engines:[{}],adblock:{},adblockAvailable:{},defaultBrowser:{},history:{},entries:{},unload:{},allowed:[{}],configPath:{},bookmarks:[{}]}})",
         js_str(s.search),
         engines_js(s.search_url),
         s.adblock,
         cfg!(target_os = "macos"),
+        option_js(s.default_browser),
         s.history,
         s.entries,
         s.unload_min,
@@ -175,6 +193,8 @@ mod tests {
         assert_eq!(parse("unallow:example.com"), Some(Setting::Unallow("example.com".into())));
         assert_eq!(parse("unallow:"), None);
         assert_eq!(parse("clear-history"), Some(Setting::ClearHistory));
+        assert_eq!(parse("default-browser"), Some(Setting::DefaultBrowser));
+        assert_eq!(parse("check-default-browser:off"), Some(Setting::CheckDefaultBrowser(false)));
         assert_eq!(parse("go:https://evil.example"), None);
         assert_eq!(parse("bm-rename:2:Le: Monde"), Some(Setting::BookmarkRename(2, "Le: Monde".into())));
         assert_eq!(parse("bm-rename:x:a"), None);
@@ -190,6 +210,7 @@ mod tests {
             search_url: "",
             config_path: "/x".into(),
             adblock: true,
+            default_browser: None,
             history: false,
             entries: 3,
             unload_min: 5,

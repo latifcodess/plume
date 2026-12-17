@@ -68,6 +68,13 @@
 <body><main>
   <h1>Réglages</h1>
 
+  <section id="default-section" hidden>
+    <div class="row">
+      <span class="name" id="default-text">Navigateur par défaut</span>
+      <button id="default-browser">Définir comme navigateur par défaut</button>
+    </div>
+  </section>
+
   <section>
     <div class="row">
       <label for="search">Moteur de recherche</label>
@@ -149,6 +156,10 @@
     }
     select.value = s.search;
     $('path').textContent = s.configPath;
+    // null : Plume ne peut pas le demander ici (Windows, Linux).
+    $('default-section').hidden = s.defaultBrowser === null;
+    $('default-text').textContent = s.defaultBrowser ? 'Plume est votre navigateur par défaut' : 'Navigateur par défaut';
+    $('default-browser').hidden = !!s.defaultBrowser;
     $('adblock').checked = s.adblock && s.adblockAvailable;
     $('adblock').disabled = !s.adblockAvailable;
     $('adblock-hint').textContent = s.adblockAvailable
@@ -241,6 +252,7 @@
   $('clear').addEventListener('click', () => $('history-section').classList.add('confirming'));
   $('cancel').addEventListener('click', () => $('history-section').classList.remove('confirming'));
   $('confirm-clear').addEventListener('click', () => send('clear-history'));
+  $('default-browser').addEventListener('click', () => send('default-browser'));
   $('open-config').addEventListener('click', () => send('open-config'));
   $('reload-config').addEventListener('click', () => send('reload-config'));
 

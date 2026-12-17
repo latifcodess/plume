@@ -357,6 +357,7 @@ impl App {
             search_url: &self.cfg.search_url,
             config_path: self.config_path.as_ref().map_or(String::new(), |p| p.display().to_string()),
             adblock: self.cfg.adblock,
+            default_browser: self.default_browser.is,
             history: self.cfg.history,
             entries: self.history.len(),
             unload_min: self.cfg.unload_after,
@@ -440,6 +441,7 @@ impl App {
         if c.show_bookmarks != old.show_bookmarks || c.suggest_domain != old.suggest_domain {
             self.push_bookmarks();
         }
+        self.sync_default_banner(); // check-default-browser
         self.send_settings();
         self.render_all();
         self.sync_menu();
@@ -517,6 +519,8 @@ impl App {
                 }
             }
             Setting::ReloadConfig => self.reload_config(true),
+            Setting::DefaultBrowser => self.request_default_browser(),
+            Setting::CheckDefaultBrowser(on) => self.write_config("check-default-browser", bool_str(on)),
             Setting::BookmarkRename(i, name) => {
                 self.bookmarks.rename(i, &name);
                 self.push_bookmarks();

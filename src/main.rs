@@ -5,6 +5,7 @@ mod adblock;
 mod bar;
 mod bookmarks;
 mod config;
+mod default_browser;
 mod downloads;
 mod external;
 mod guard;
@@ -124,6 +125,9 @@ enum Msg {
     UpdatePage(updater::Command),
     /// Clic sur « Plume x.y.z est disponible » : ouvre plume://update.
     OpenUpdate,
+    /// Réponse de macOS à « Définir par défaut », pour ce schéma (http, https).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    DefaultBrowser(&'static str, Result<(), String>),
     /// Liens venus de l'extérieur (système, ligne de commande) : filtrés par external.rs.
     External(Vec<String>),
 }
@@ -169,6 +173,8 @@ struct App {
     /// Nouvelles fenêtres demandées (`true` = privée ; adresse, sinon page d'accueil) : créées
     /// par la boucle (qui a accès à la cible tao).
     want_windows: Vec<(bool, Option<String>)>,
+    /// Navigateur par défaut du système : état et bandeau.
+    default_browser: default_browser::State,
     /// Premier onglet sur la page d'accueil, et heure du lancement : un lien reçu juste après le
     /// remplace (external.rs).
     launch: Option<(u32, Instant)>,
@@ -656,6 +662,7 @@ impl App {
             Msg::BarReady => {
                 let marks = self.bookmarks_js();
                 let w = &mut self.wins[t];
+                w.ready = true;
                 let _ = w.bar.evaluate_script(&format!("style({})", js_str(&appearance_css(&self.cfg))));
                 w.relayout(self.cfg.bar_height); // hauteur de la fenêtre pour la barre
                 if w.private.is_some() {
@@ -671,6 +678,7 @@ impl App {
                 } else if let Some(text) = self.welcome.take() {
                     w.notice(&text, false);
                 }
+                self.sync_default_banner();
             }
             Msg::Drag => {
                 let _ = self.wins[t].window.drag_window();
@@ -693,7 +701,7 @@ impl App {
                 let w = &mut self.wins[t];
                 w.overlay = list;
                 let (width, h) = logical_size(&w.window);
-                let _ = w.bar.set_bounds(bar_bounds(width, h, list, self.cfg.bar_height));
+                let _ = w.bar.set_bounds(bar_bounds(width, h, list.max(w.banner), self.cfg.bar_height));
                 if list > 0.0 {
                     raise(&w.bar);
                 }
@@ -779,6 +787,7 @@ impl App {
             Msg::RecentDownload(id, reveal) => return self.recent_download(id, reveal),
             Msg::UpdatePage(cmd) => return self.update_page(cmd),
             Msg::OpenUpdate => return self.open_update(t, false),
+            Msg::DefaultBrowser(scheme, result) => return self.default_browser_answer(scheme, result),
             Msg::External(_) => return, // traité plus haut
             Msg::Settings(setting) => return self.apply_setting(setting),
             Msg::Started(id, url) => {
@@ -956,6 +965,7 @@ fn main() -> wry::Result<()> {
             .any(|a| a == install::UPDATED)
             .then(|| format!("Plume {} est installée", env!("CARGO_PKG_VERSION"))),
         want_windows: Vec::new(),
+        default_browser: default_browser::State::new(),
         launch: Some((0, Instant::now())),
         watched: watched_files(&cfg),
         zooms: SiteZoom::load(),
@@ -1009,6 +1019,7 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 app.focused = Some(window_id);
                 app.sync_menu();
+                app.refresh_default_browser();
                 // Rechargement à chaud : config.txt ou bookmarks.txt modifié pendant qu'on était ailleurs.
                 if app.config_changed() {
                     app.reload_config(true);

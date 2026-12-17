@@ -306,7 +306,7 @@ impl App {
         })
         .collect();
         format!(
-            "menu({{keys:{{{}}},zoom:{},adblock:{},site:{},engines:[{}],search:{},history:{},theme:{},private:{},bookmarkable:{},bookmarked:{}}},{keyboard})",
+            "menu({{keys:{{{}}},zoom:{},adblock:{},site:{},engines:[{}],search:{},history:{},theme:{},private:{},bookmarkable:{},bookmarked:{},defaultBrowser:{}}},{keyboard})",
             keys.join(","),
             (tab.zoom * 100.0).round(),
             blocker.active() && adblock::host(&tab.url).is_some(),
@@ -318,6 +318,7 @@ impl App {
             w.private.is_some(),
             bookmarkable(&tab.url),
             self.bookmarks.position(&tab.url).is_some(),
+            settings::option_js(self.default_browser.is),
         )
     }
 }

@@ -311,6 +311,8 @@ pub struct Config {
     pub download_dir: String,
     /// Demander où enregistrer chaque téléchargement (boîte de dialogue du système).
     pub download_ask: bool,
+    /// Proposer, au lancement, de faire de Plume le navigateur par défaut (macOS).
+    pub check_default_browser: bool,
     /// Mises à jour au lancement : message, téléchargement en arrière-plan, ou rien.
     pub auto_update: AutoUpdate,
     pub light: Palette,
@@ -377,6 +379,7 @@ impl Default for Config {
             ui_css: String::new(),
             download_dir: String::new(),
             download_ask: false,
+            check_default_browser: true,
             auto_update: AutoUpdate::Notify,
             light: Palette::default(),
             dark: Palette::default(),
@@ -468,6 +471,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
     ("Confidentialité", "user-agent", "", "User-agent envoyé aux sites (nouveaux onglets) ; vide = celui du système."),
     ("Téléchargements", "download-dir", "", "Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système."),
     ("Téléchargements", "download-ask", "false", "Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows)."),
+    ("Navigateur par défaut", "check-default-browser", "true", "Proposer au lancement de faire de Plume le navigateur par défaut, tant qu'il ne l'est pas, macOS (true ou false)."),
     ("Mises à jour", "auto-update", "notify", "Recherche au lancement, une fois par 24 h (macOS et Windows) : notify (message discret), download (téléchargée en arrière-plan, installée seulement sur votre demande) ou off."),
     ("Performance", "unload-after", "5", "Minutes avant de décharger un onglet inactif ; 0 = jamais."),
     ("CSS", "ui-css", "", "Fichier CSS chargé après le style de Plume (barre, suggestions, menu, pages internes) ; chemin absolu ou relatif au dossier de config.txt."),
@@ -476,7 +480,7 @@ pub const KEYS: &[(&str, &str, &str, &str)] = &[
 /// Ordre des catégories de `--show-default-config` et du README.
 pub const GROUPS: &[&str] = &[
     "Thème", "Couleurs des éléments", "Opacités", "Police", "Barre", "Onglets", "Formes", "Animations",
-    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Téléchargements", "Mises à jour", "Confidentialité", "Performance", "CSS",
+    "Suggestions", "Recherche", "Page vide", "Fenêtre", "Téléchargements", "Navigateur par défaut", "Mises à jour", "Confidentialité", "Performance", "CSS",
 ];
 
 /// Toutes les clés documentées, par catégorie : (groupe, clé, défaut, commentaire).
@@ -693,6 +697,7 @@ impl Config {
                 self.download_dir = v.into();
             }
             "download-ask" => self.download_ask = parse_bool(v)?,
+            "check-default-browser" => self.check_default_browser = parse_bool(v)?,
             "auto-update" => {
                 self.auto_update = match v.to_ascii_lowercase().as_str() {
                     "notify" => AutoUpdate::Notify,
@@ -854,6 +859,7 @@ impl Config {
             "ui-css" => self.ui_css = prev.ui_css.clone(),
             "download-dir" => self.download_dir = prev.download_dir.clone(),
             "download-ask" => self.download_ask = prev.download_ask,
+            "check-default-browser" => self.check_default_browser = prev.check_default_browser,
             "auto-update" => self.auto_update = prev.auto_update,
             // search-shortcut : une ligne invalide est ignorée, les autres restent.
             "search-shortcut" => {}

@@ -389,6 +389,10 @@ pub(crate) struct Win {
     pub(crate) fullscreen: bool,
     /// Fenêtre privée.
     pub(crate) private: Option<Private>,
+    /// La barre a fini de charger (Msg::BarReady).
+    pub(crate) ready: bool,
+    /// Hauteur du bandeau sous la barre (default_browser.rs), 0 = aucun : la page est décalée.
+    pub(crate) banner: f64,
     /// Passer en mode saisie dès que la barre est prête (nouvelle fenêtre privée).
     pub(crate) edit_on_ready: bool,
     /// Derniers états de téléchargement envoyés à la barre et aux pages plume://downloads :
@@ -423,11 +427,23 @@ impl Win {
     /// Barre et pages recalées sur la taille de la fenêtre.
     pub(crate) fn relayout(&self, bar_h: f64) {
         let (w, h) = logical_size(&self.window);
-        let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay, bar_h));
+        // Suggestions et menus recouvrent le bandeau : la barre prend la plus grande des deux.
+        let _ = self.bar.set_bounds(bar_bounds(w, h, self.overlay.max(self.banner), bar_h));
         for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
-            let _ = view.set_bounds(content_rect(w, h, bar_h));
-        }        // La barre borne la hauteur de son menu sur celle de la fenêtre.
+            let _ = view.set_bounds(content_rect(w, h, bar_h + self.banner));
+        }
+        // La barre borne la hauteur de son menu sur celle de la fenêtre.
         let _ = self.bar.evaluate_script(&format!("winHeight({h})"));
+    }
+
+    /// Onglet actif tout juste créé (ou recréé) : placé sous le bandeau, s'il y en a un.
+    fn below_banner(&self, app: &Shared) {
+        if self.banner > 0.0
+            && let Some(view) = &self.tabs[self.active].view
+        {
+            let (w, h) = logical_size(&self.window);
+            let _ = view.set_bounds(content_rect(w, h, app.bar_h.get() + self.banner));
+        }
     }
 
     /// Ouvre `url` dans un nouvel onglet, qui devient l'onglet actif.
@@ -439,6 +455,7 @@ impl Win {
                 let at = if app.prefs.get().after_current { self.active + 1 } else { self.tabs.len() };
                 self.tabs.insert(at, Tab::new(id, view, url, app.prefs.get().zoom));
                 self.active = at;
+                self.below_banner(app);
                 true
             }
             Err(e) => {
@@ -454,6 +471,7 @@ impl Win {
             hide(&self.tabs[self.active]);
             self.active = i;
             self.tabs[i].last_active = Instant::now();
+            self.below_banner(app);
             show(&mut self.tabs[i], &self.window, app, self.private.as_ref());
         }
     }
@@ -476,6 +494,7 @@ impl Win {
                 }
             };
             show(&mut self.tabs[self.active], &self.window, app, self.private.as_ref());
+            self.below_banner(app);
         }
     }
 
@@ -667,6 +686,8 @@ pub(crate) fn create_window(
         overlay: 0.0,
         fullscreen: false,
         private,
+        ready: false,
+        banner: 0.0,
         edit_on_ready: false,
         sent_downloads: RefCell::default(),
         sent_active: RefCell::default(),

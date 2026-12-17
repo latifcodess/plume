@@ -237,6 +237,12 @@ search-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}
 | `download-dir` | Dossier où enregistrer les téléchargements (chemin absolu ou ~/…) ; vide = dossier Téléchargements du système. | vide |
 | `download-ask` | Demander où enregistrer chaque téléchargement, avec la boîte de dialogue du système (true ou false ; macOS et Windows). | `false` |
 
+### Navigateur par défaut
+
+| Clé | Description | Défaut |
+|---|---|---|
+| `check-default-browser` | Proposer au lancement de faire de Plume le navigateur par défaut, tant qu'il ne l'est pas, macOS (true ou false). | `true` |
+
 ### Mises à jour
 
 | Clé | Description | Défaut |

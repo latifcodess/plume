@@ -24,12 +24,14 @@ block2 = "0.6"
 miniz_oxide = "0.8"
 objc2 = "0.6"
 # NSProgress : progression des téléchargements (WKDownload).
+# NSBundle : identifiant et emplacement de Plume.app (navigateur par défaut).
 # NSURLSession, NSURLRequest, NSURLResponse, NSData : recherche et téléchargement des mises à jour.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSProgress", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSData", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSObjCRuntime", "NSKeyValueObserving", "NSProgress", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSData", "block2"] }
 # Barre au premier plan pendant la saisie (NSView) et double-clic sur la barre (NSWindow) :
 # déjà tiré par wry et muda.
+# NSWorkspace : navigateur par défaut.
 # NSSavePanel, NSPanel, NSApplication : boîte de dialogue « Enregistrer » (download-ask).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
 # Fenêtres privées : un magasin de données non persistant partagé par les onglets d'une fenêtre.
 # WKDownload : progression et annulation des téléchargements.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKDownload", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
