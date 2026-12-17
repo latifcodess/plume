@@ -269,36 +269,66 @@ search-shortcut = w=https://fr.wikipedia.org/w/index.php?search={q}
 Les anciennes valeurs `on` et `off` restent acceptées pour les clés true/false.
 
 **CSS de l'interface** : `ui-css = <fichier>` charge une feuille de style après celle de Plume, comme `userChrome.css` :
-dans la barre, les suggestions, le menu ⋯ et les pages internes (page vide, Réglages,
-Historique), jamais dans les sites. Chemin absolu, `~/…`, ou relatif au dossier de `config.txt` ;
+dans la barre, les suggestions, les îlots, le menu ⋯ et les pages internes (page vide, Réglages,
+Historique, Téléchargements, Mise à jour), jamais dans les sites. Chemin absolu, `~/…`, ou relatif au dossier de `config.txt` ;
 512 Ko au plus. Le fichier est rechargé à chaud quand une fenêtre revient au premier plan.
 
 Variables CSS (sur `:root`) : `--bg`, `--fg`, `--muted`, `--accent`, `--line`, `--field`, `--on`,
-`--font`, `--font-size`, `--bar-h`, `--tab-gap`, `--bar-pad`, `--addr-pad`, `--tab-max`,
-`--private`, `--dur`, et celles des clés ci-dessus : `--bar-bg`, `--bar-line`, `--tab-on-fg`,
-`--tab-fg`, `--tab-off-fg`, `--tab-mark`, `--sel-mark`, `--list-fg`, `--list-muted`,
-`--island-bg`, `--island-line`, `--menu-bg`, `--menu-fg`, `--newtab-bg`, `--newtab-fg`,
-`--page-bg`, `--page-fg`, `--note-bg`, `--note-fg`, `--tab-op`, `--tab-hover-op`, `--tab-off-op`,
-`--list-op`, `--menu-op`, `--btn-op`, `--newtab-op`, `--font-weight`, `--letter-spacing`,
-`--icon`, `--mark-w`, `--mark-h`, `--island-radius`, `--menu-radius`, `--island-w`, `--sel-w`,
-`--newtab-size`.
+`--hover`, `--danger`, `--font`, `--font-size`, `--bar-h`, `--tab-gap`, `--bar-pad`, `--addr-pad`,
+`--tab-max`, `--tab-justify`, `--private`, `--dur`, `--ease`, et celles des clés ci-dessus :
+`--bar-bg`, `--bar-line`, `--tab-on-fg`, `--tab-fg`, `--tab-off-fg`, `--tab-mark`, `--sel-mark`,
+`--list-fg`, `--list-muted`, `--island-bg`, `--island-line`, `--menu-bg`, `--menu-fg`,
+`--newtab-bg`, `--newtab-fg`, `--page-bg`, `--page-fg`, `--note-bg`, `--note-fg`, `--tab-op`,
+`--tab-hover-op`, `--tab-off-op`, `--list-op`, `--menu-op`, `--btn-op`, `--newtab-op`,
+`--font-weight`, `--letter-spacing`, `--icon`, `--mark-w`, `--mark-h`, `--island-radius`,
+`--menu-radius`, `--island-w`, `--sel-w`, `--newtab-size`.
+
+- Une variable mise dans `:root` vaut en clair et en sombre ; pour un seul des deux, l'écrire dans
+  `@media (prefers-color-scheme: dark)` ou `light`.
+- Hauteur de la barre : régler `bar-height`, pas `--bar-h` (la fenêtre ne suivrait pas).
+- `--x`, `--xr`, `--l`, `--w`, `--mr`, `--p` et `--win-h` sont calculées par Plume : ne pas les définir.
 
 Classes et éléments de la barre :
 
 | Sélecteur | Élément |
 |---|---|
-| `html.mac`, `html.private`, `html.edit`, `html.blank`, `html.list`, `html.menu`, `html.single` | état : macOS, fenêtre privée, saisie, onglet vide, suggestions ouvertes, menu ouvert, un seul onglet |
-| `#back`, `#fwd`, `#new`, `#gear`, `#more` | boutons précédent, suivant, nouvel onglet, réglages, menu |
+| `html.mac`, `html.private`, `html.edit`, `html.blank`, `html.list`, `html.menu`, `html.dlopen`, `html.note`, `html.single` | état : macOS, fenêtre privée, saisie, onglet vide, suggestions ouvertes, menu ouvert, îlot des téléchargements ouvert, message affiché, un seul onglet |
+| `body.fs` | plein écran |
+| `#back`, `#fwd`, `#new`, `#dl`, `#gear`, `#more`, `#more.on` | boutons précédent, suivant, nouvel onglet, téléchargements, réglages, menu (ouvert) |
+| `#dl.on`, `#dl.open`, `#dl.busy`, `#dl.spin`, `#dl .track`, `#dl .ring` | bouton des téléchargements : visible, îlot ouvert, en cours, taille inconnue ; piste et anneau |
 | `#pv` | icône de fenêtre privée |
 | `#tabs`, `.t`, `.t.on`, `.t.off`, `.t.load`, `.t.allow` | onglets : actif, déchargé, en chargement, bloqueur coupé |
-| `.t .l`, `.t .x`, `.t.on::after` | titre, croix, trait de l'onglet actif |
-| `#field`, `#url`, `#rest` | champ d'adresse, texte, complétion en gris |
-| `#list`, `.s`, `.s.sel`, `.s.search`, `.s.tab`, `.s .a`, `.s .h` | suggestions et favoris : ligne, choisie, recherche, onglet, texte, détail en gris |
-| `#menu`, `.mi`, `.mrow`, `.sw`, `.sw.on` | menu ⋯ : ligne, rangée de boutons, interrupteur |
+| `.t .l`, `.t .x`, `.t .d`, `.t.on::after`, `.t.load::before` | titre, croix, point « bloqueur coupé », trait de l'onglet actif, anneau de chargement |
+| `#field`, `#url`, `#ghost`, `#typed`, `#rest` | champ d'adresse, texte ; calque de la complétion : partie tapée (invisible), complétion en gris |
+| `#list`, `.s`, `.s.sel`, `.s.sel::before` | suggestions et favoris : ligne, ligne choisie et son trait |
+| `.s.search`, `.s.tab`, `.s.hist`, `.s.mark` | genre de ligne : recherche, onglet ouvert, historique, favori |
+| `.s .i`, `.s .i1`, `.s .i2`, `.s .a`, `.s mark`, `.s .h` | icône (loupe, onglet), texte, lettres trouvées, détail en gris |
+| `#menu`, `#menu hr`, `.mi`, `.mi.sel`, `.mi.sub`, `.ml`, `.mk`, `.ck` | menu ⋯ : séparateur, ligne, choisie, sous-ligne, libellé, raccourci, coche |
+| `.mrow`, `.mrow .cur`, `.mrow .pct`, `.sw`, `.sw.on` | rangée de boutons (Zoom, Thème), thème actuel, pourcentage, interrupteur |
+| `#dlpanel`, `.dr`, `.dr.active`, `.dr.failed`, `.dempty` | îlot des téléchargements : ligne, en cours, échec, « Aucun téléchargement » |
+| `.dr .dn`, `.dr .df`, `.dr .dm`, `.dr .db`, `.dr .db.spin`, `.dr .db i` | bloc de texte, nom, détail en gris, barre de progression, taille inconnue, partie reçue |
 | `#note`, `#note.err` | message discret, avertissement |
 
-Les pages internes ont `body`, `main`, `h1`, `section`, `.row`, `.hint` (Réglages et Historique),
-et `.r` pour une ligne de l'historique.
+Pages internes :
+
+| Sélecteur | Élément |
+|---|---|
+| `body`, `main`, `h1`, `h2`, `.hint` | page, colonne, titre, sous-titre, texte gris (toutes, sauf la page vide, qui n'a que `body`) |
+| `button.danger`, `.confirming`, `#clear`, `#confirm`, `#cancel`, `#confirm-clear` | bouton de suppression ; confirmation en cours, effacer, bloc de confirmation, annuler, confirmer |
+| `section`, `.row`, `.name`, `input[type=checkbox]` | Réglages : section, rangée, intitulé, interrupteur |
+| `#search`, `#adblock`, `#adblock-hint`, `#history-section`, `#history`, `#entries`, `#unload`, `#open-config`, `#reload-config`, `#path` | Réglages : moteur, bloqueur et sa note, historique (section, interrupteur, nombre), déchargement, fichier de configuration (ouvrir, recharger, chemin) |
+| `#allowed`, `#bookmarks`, `#bookmarks .host`, `#bookmarks .mv` | Réglages : exceptions du bloqueur, favoris, domaine, boutons ↑ ↓ |
+| `#tools`, `.bar`, `#q`, `#list`, `#empty`, `#private`, `body.private` | Historique et Téléchargements : barre d'outils, recherche, liste, liste vide, note de fenêtre privée |
+| `.r`, `.r .t`, `.r a`, `.r .h`, `.r button.sure` | Historique : ligne, heure, titre, domaine, « Oublier ce site » à confirmer |
+| `#range`, `body.selecting`, `#selbar`, `#count`, `#unselect`, `#remove` | Historique : période ; sélection en cours, sa barre, nombre, annuler, supprimer |
+| `.r`, `.r.gone`, `.r .n`, `.r .f`, `.r .m`, `.r .live` | Téléchargements : ligne, fichier disparu, bloc de texte, nom, détail, actions du fichier présent |
+| `#active`, `.r.a`, `.a .db`, `.a .db.spin`, `.a .db i` | Téléchargements en cours : bloc, ligne, barre de progression, taille inconnue, partie reçue |
+| `#current`, `#status`, `#status.err`, `#actions`, `button.main`, `#notes` | Mise à jour : version installée, état, erreur, boutons, bouton principal, notes de version |
+
+La même feuille sert partout, et quelques noms se répètent : `.t` est un onglet dans la barre mais
+l'heure dans l'historique ; `.h`, `#list` et `button` existent aussi des deux côtés. Pour viser un
+seul endroit : `#tabs .t`, `body > #list` ou `body:has(> #tabs)` pour la barre, `main .t` ou
+`main #list` pour les pages internes, `body:not(:has(*))` pour la page vide.
 
 ### Raccourcis
 
