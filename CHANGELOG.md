@@ -32,7 +32,7 @@ de brouillon. Sous Windows, la mise à jour intégrée n'a pas encore été essa
 - macOS : les items ajoutés par le système aux menus (Remplissage automatique, Outils
   d'écriture, Dictée, Emoji et symboles) s'affichent dans la langue du système, plus en anglais.
 
-## [0.1.0] - 2026-12-13
+## [0.1.0] - 2026-12-13 (non publiée)
 
 Première version : un navigateur ultra-léger en Rust (tao + wry), sur le moteur web du
 système (WebKit sur macOS, WebView2 sur Windows).
@@ -78,4 +78,3 @@ système (WebKit sur macOS, WebView2 sur Windows).
 - Code sous licence MIT ; listes de blocage sous CC BY-SA 3.0.
 
 [0.2.0]: https://github.com/latifcodess/plume/releases/tag/v0.2.0
-[0.1.0]: https://github.com/latifcodess/plume/releases/tag/v0.1.0
